@@ -1,0 +1,33 @@
+# This app does not run its own Caddy container — it shares the Caddy
+# instance already handling Sport101 on this server, via the external
+# "edge-net" Docker network (created automatically by deploy/install.sh).
+#
+# One-time steps on the server:
+#
+# 1. Attach Sport101's existing Caddy container to edge-net too.
+#    In Sport101's docker-compose.yml, under the caddy service, add:
+#
+#      networks:
+#        - default
+#        - edge-net
+#
+#    and at the bottom of that file:
+#
+#      networks:
+#        edge-net:
+#          external: true
+#
+#    Then, from Sport101's project folder:
+#      docker compose up -d
+#
+# 2. Add this block to Sport101's existing Caddyfile (the same file that
+#    already has the app.sport101.ae block), then reload Caddy:
+#      docker compose restart caddy
+
+studsandstraps.com, www.studsandstraps.com {
+	encode gzip
+	reverse_proxy studsandstraps-app:3000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+	}
+}

@@ -1,0 +1,11 @@
+body { font-family: system-ui, sans-serif; background: #1F1F21; color: #fff; margin: 0; }
+header { padding: 24px; border-bottom: 1px solid #333; }
+h1 { color: #CCFF00; margin: 0; }
+main { display: flex; gap: 24px; padding: 24px; flex-wrap: wrap; }
+#products { flex: 2; min-width: 280px; }
+#cart { flex: 1; min-width: 240px; background: #2a2a2c; padding: 16px; border-radius: 8px; height: fit-content; }
+.product { border: 1px solid #3a3a3c; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.product h3 { margin-top: 0; }
+button { background: #CCFF00; color: #1F1F21; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+button:disabled { background: #555; color: #999; cursor: not-allowed; }
+select, input { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }

@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    container_name: studsandstraps-app
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./backups:/app/backups
+    networks:
+      - edge-net
+
+networks:
+  edge-net:
+    external: true
