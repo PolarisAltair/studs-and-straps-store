@@ -1,48 +1,42 @@
 #!/usr/bin/env bash
-# First-time setup on the server. Run from the project folder:
-#   sudo bash deploy/install.sh
 set -euo pipefail
+
 cd "$(dirname "$0")/.."
 
+echo "==> Checking prerequisites..."
+
 if ! command -v docker >/dev/null 2>&1; then
-  echo "Installing Docker…"
-  apt-get update -y
-  apt-get install -y docker.io openssl
-  systemctl enable --now docker
-fi
-if ! docker compose version >/dev/null 2>&1; then
-  apt-get install -y docker-compose-v2 2>/dev/null || apt-get install -y docker-compose-plugin 2>/dev/null || {
-    ARCH=$(uname -m); [ "$ARCH" = "arm64" ] && ARCH=aarch64
-    mkdir -p /usr/local/lib/docker/cli-plugins
-    curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$ARCH" -o /usr/local/lib/docker/cli-plugins/docker-compose
-    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-  }
+  echo "Docker not found, installing..."
+  curl -fsSL https://get.docker.com | sudo sh
+  sudo usermod -aG docker "$USER"
 fi
 
-# This app does not run its own Caddy — it shares the Caddy instance
-# already proxying Sport101, via a Docker network both can see.
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker Compose plugin not found, installing..."
+  sudo apt-get update
+  sudo apt-get install -y docker-compose-plugin
+fi
+
+if ! command -v rsync >/dev/null 2>&1; then
+  echo "rsync not found, installing..."
+  sudo apt-get update
+  sudo apt-get install -y rsync
+fi
+
+echo "==> Ensuring edge-net Docker network exists..."
 if ! docker network inspect edge-net >/dev/null 2>&1; then
-  echo "Creating shared 'edge-net' network…"
   docker network create edge-net
 fi
 
+echo "==> Checking environment file..."
 if [ ! -f .env ]; then
   cp .env.example .env
-  echo
-  echo "=============================================================="
-  echo " Created .env from .env.example — edit it now and fill in:"
-  echo "   ADMIN_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET"
-  echo " before continuing."
-  echo "=============================================================="
-  echo
-  exit 1
+  echo ""
+  echo "Created .env from .env.example — please edit it with real values"
+  echo "(STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, etc.) then re-run this script."
+  exit 0
 fi
 
-mkdir -p data backups
+echo "==> Building and starting the app..."
 docker compose up -d --build
-sleep 3
 docker compose ps
-
-echo
-echo "App is running on the 'edge-net' network as 'studsandstraps-app:3000'."
-echo "See deploy/CADDY-SNIPPET.txt for the one-time Caddy wiring."
