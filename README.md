@@ -46,9 +46,17 @@ It deliberately excludes two groups from that export:
 - The First Aid / medics range (Steri Strips, dressings, bandages, sprays, etc.) and the `taurus-tape-training` test product — these were still in **draft** / unpublished on Shopify, presumably pending the medics order form (Phase 3). Re-export and re-run the catalogue build once that range is ready to go live.
 - The two "Hidden" pseudo-products (`Pitch-side Service Charge`, `Delivery Fee – Medics Orders`) — Shopify line-item add-ons with no checkout flow to attach to yet, also Phase 3.
 
-**Stock levels are placeholders.** Shopify's own inventory tracking was switched off for every product in the export (no variant had a real quantity to read), so every seeded variant starts with a flat placeholder stock of 100 — checkout doesn't check stock today, so this doesn't block sales, but it isn't real. Real levels still need to come from the external stock-tracking system (Phase 2, see below).
-
 To refresh the catalogue later (new products, price changes), regenerate `src/catalogue.json` from a fresh Shopify export and re-run `npm run seed`.
+
+### Stock levels
+
+`npm run update-stock` loads real on-hand counts from `src/stock-levels.json`, matched onto the catalogue by product + variant name, and updates **only** the `stock` column (never price, name, description or image). It's safe to re-run any time.
+
+`src/stock-levels.json` is built from the live "Studs & Straps Stock" sheet (the one with the sealed-boxes/shelf-count tracker), which counts one physical on-hand quantity per base variant (colour/size) — shared across every pack size sold from it, since selling a box and selling a single roll both draw from the same pile of rolls. This store's schema doesn't model that shared pool yet: every sellable pack (Single Roll, Box of 6, Box of 24, ...) has its own independent `stock` column. So each SKU's number here is `floor(on_hand / pack size)` — "how many of this exact pack could be sold right now, treating every pack size independently."
+
+That's an honest snapshot, but **it doesn't prevent overselling once real orders start flowing**: selling a Box of 6 won't decrement the Single Roll count, even though they're the same physical rolls. This is a real limitation worth fixing before go-live — it's the same shared-pool problem the Phase 2 stock-system integration needs to solve properly (decrementing the one true on-hand count regardless of which pack size sold, and keeping every pack size for that variant in sync). Treat `update-stock` as a snapshot tool for now, not the final stock model.
+
+Products with no matching stock-sheet entry (currently just the custom logo-print tape, which is made to order rather than held in stock) keep their placeholder stock untouched.
 
 ## Deploying (shares the Sport101 server)
 
