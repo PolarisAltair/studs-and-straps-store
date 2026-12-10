@@ -2,7 +2,16 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, getOrCreateOrganization, findActiveDiscountCode, recordDiscountCodeUse } from './db.js';
+import {
+  db,
+  getOrCreateOrganization,
+  findActiveDiscountCode,
+  recordDiscountCodeUse,
+  getNextQuoteSequence,
+  formatBaseQuoteNumber,
+  formatQuoteNumber,
+  splitQuoteNumber,
+} from './db.js';
 import { stripe } from './stripe.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -170,6 +179,219 @@ function requireAdminKey(req: express.Request, res: express.Response): boolean {
     return false;
   }
   return true;
+}
+
+// --- Quotes (Phase B) ------------------------------------------------------
+//
+// A quote's items can name a real catalog variant (its current price/name
+// are looked up as a default, both overridable -- a quote is a point-in-time
+// price, not a live link) or be entirely freeform: description + unitPriceCents
+// with no variantId, for the non-catalog lines real quotes regularly carry
+// (Arasca first-aid items, made-to-order custom logo print at a quoted rate).
+// Unlike loadAndValidateItems for the cart, this never rejects on stock --
+// quotes are never deducted from stock (rule 11) -- availability is only
+// ever an informational tag.
+const variantForQuoteStmt = db.prepare(
+  `SELECT v.id, v.name, v.price_cents, p.name as product_name,
+     CASE WHEN v.pool_id IS NOT NULL THEN sp.on_hand / v.pack_size ELSE v.stock END AS available
+   FROM variants v
+   JOIN products p ON p.id = v.product_id
+   LEFT JOIN stock_pools sp ON sp.id = v.pool_id
+   WHERE v.id = ? AND p.organization_id = ?`
+);
+
+type QuoteItemInput = {
+  variantId?: number;
+  description?: string;
+  availability?: string;
+  quantity: number;
+  unitPriceCents?: number;
+};
+type ResolvedQuoteLine = {
+  variantId: number | null;
+  description: string;
+  availability: string | null;
+  quantity: number;
+  unitPriceCents: number;
+};
+
+const VALID_AVAILABILITY = ['in_stock', 'on_order', 'subject_to_availability'];
+
+function resolveQuoteItems(
+  items: QuoteItemInput[] | undefined
+): { lines: ResolvedQuoteLine[]; subtotalCents: number } | { error: string } {
+  if (!items || items.length === 0) {
+    return { error: 'A quote needs at least one item' };
+  }
+  const lines: ResolvedQuoteLine[] = [];
+  let subtotalCents = 0;
+  for (const item of items) {
+    if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+      return { error: 'Quantity must be at least 1' };
+    }
+    if (item.availability && !VALID_AVAILABILITY.includes(item.availability)) {
+      return { error: `availability must be one of: ${VALID_AVAILABILITY.join(', ')}` };
+    }
+
+    let description: string;
+    let unitPriceCents: number;
+    let variantId: number | null = null;
+    let availability = item.availability ?? null;
+
+    if (item.variantId != null) {
+      const variant = variantForQuoteStmt.get(item.variantId, organizationId) as
+        | { id: number; name: string; price_cents: number; product_name: string; available: number }
+        | undefined;
+      if (!variant) {
+        return { error: `Unknown item ${item.variantId}` };
+      }
+      variantId = variant.id;
+      description = item.description || `${variant.product_name} — ${variant.name}`;
+      unitPriceCents = item.unitPriceCents != null ? Math.round(item.unitPriceCents) : variant.price_cents;
+      if (!availability) {
+        availability = variant.available >= item.quantity ? 'in_stock' : 'subject_to_availability';
+      }
+    } else {
+      if (!item.description || item.unitPriceCents == null) {
+        return { error: 'An item with no variantId needs both description and unitPriceCents' };
+      }
+      description = item.description;
+      unitPriceCents = Math.round(item.unitPriceCents);
+    }
+
+    subtotalCents += unitPriceCents * item.quantity;
+    lines.push({ variantId, description, availability, quantity: item.quantity, unitPriceCents });
+  }
+  return { lines, subtotalCents };
+}
+
+function parseSupersedes(input: unknown): string[] {
+  if (!input) return [];
+  if (Array.isArray(input)) return input.filter((x): x is string => typeof x === 'string');
+  if (typeof input === 'string') return [input];
+  return [];
+}
+
+const markSupersededStmt = db.prepare(
+  `UPDATE quotes
+   SET status = 'superseded',
+       superseded_by = CASE WHEN superseded_by IS NULL THEN ? ELSE superseded_by || ', ' || ? END
+   WHERE organization_id = ? AND quote_number = ?`
+);
+
+// Marks every quote_number in `supersedes` as superseded by `newQuoteNumber`.
+// Silently ignores a name that doesn't match an existing quote, rather than
+// failing the whole create -- a typo in an old quote number shouldn't block
+// recording the new one.
+function applySupersedes(supersedes: string[], newQuoteNumber: string): void {
+  for (const old of supersedes) {
+    markSupersededStmt.run(newQuoteNumber, newQuoteNumber, organizationId, old);
+  }
+}
+
+type QuoteRow = {
+  id: number;
+  base_number: string;
+  revision: number;
+  quote_number: string;
+  year: number;
+  sequence: number;
+  status: string;
+  customer_name: string | null;
+  customer_email: string | null;
+  customer_phone: string | null;
+  customer_address: string | null;
+  enquiry_ref: string | null;
+  quote_date: string;
+  valid_until: string;
+  delivery_fee_cents: number;
+  subtotal_cents: number;
+  total_cents: number;
+  notes: string | null;
+  supersedes: string | null;
+  superseded_by: string | null;
+  accepted_at: string | null;
+  created_at: string;
+};
+
+function insertQuoteItems(quoteId: number, lines: ResolvedQuoteLine[]): void {
+  const insert = db.prepare(
+    `INSERT INTO quote_items (quote_id, variant_id, description, availability, quantity, unit_price_cents)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  for (const line of lines) {
+    insert.run(quoteId, line.variantId, line.description, line.availability, line.quantity, line.unitPriceCents);
+  }
+}
+
+function getQuoteItems(quoteId: number) {
+  return db
+    .prepare(
+      `SELECT id, variant_id, description, availability, quantity, unit_price_cents
+       FROM quote_items WHERE quote_id = ?`
+    )
+    .all(quoteId);
+}
+
+// Shared by POST /api/quotes and the revise endpoint: validates items,
+// computes totals, and inserts the quotes + quote_items rows for a brand
+// new base_number/sequence/revision-0 row, or for a specific revision row
+// the caller has already allocated the number for.
+function createQuoteRow(params: {
+  baseNumber: string;
+  revision: number;
+  quoteNumber: string;
+  year: number;
+  sequence: number;
+  body: Record<string, unknown>;
+}): { quoteNumber: string; id: number } | { error: string } {
+  const { baseNumber, revision, quoteNumber, year, sequence, body } = params;
+
+  const resolved = resolveQuoteItems(body.items as QuoteItemInput[] | undefined);
+  if ('error' in resolved) return { error: resolved.error };
+  const { lines, subtotalCents } = resolved;
+
+  const deliveryFeeCents = Math.max(0, Math.trunc(Number(body.deliveryFeeCents)) || 0);
+  const totalCents = subtotalCents + deliveryFeeCents;
+
+  const quoteDate = typeof body.quoteDate === 'string' ? body.quoteDate : new Date().toISOString().slice(0, 10);
+  const validDays = Number.isInteger(body.validDays) ? (body.validDays as number) : 30;
+  const validUntil = new Date(new Date(`${quoteDate}T00:00:00Z`).getTime() + validDays * 86400000)
+    .toISOString()
+    .slice(0, 10);
+
+  const { lastInsertRowid: id } = db
+    .prepare(
+      `INSERT INTO quotes
+         (organization_id, base_number, revision, quote_number, year, sequence,
+          customer_name, customer_email, customer_phone, customer_address,
+          enquiry_ref, quote_date, valid_until, delivery_fee_cents,
+          subtotal_cents, total_cents, notes, supersedes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      organizationId,
+      baseNumber,
+      revision,
+      quoteNumber,
+      year,
+      sequence,
+      typeof body.customerName === 'string' ? body.customerName : null,
+      typeof body.customerEmail === 'string' ? body.customerEmail : null,
+      typeof body.customerPhone === 'string' ? body.customerPhone : null,
+      typeof body.customerAddress === 'string' ? body.customerAddress : null,
+      typeof body.enquiryRef === 'string' ? body.enquiryRef : null,
+      quoteDate,
+      validUntil,
+      deliveryFeeCents,
+      subtotalCents,
+      totalCents,
+      typeof body.notes === 'string' ? body.notes : null,
+      parseSupersedes(body.supersedes).join(', ') || null
+    );
+
+  insertQuoteItems(Number(id), lines);
+  return { quoteNumber, id: Number(id) };
 }
 
 // --- Routes --------------------------------------------------------------
@@ -429,6 +651,115 @@ app.post('/api/orders/manual', (req, res) => {
   }
 
   res.json({ orderId, subtotalCents, discountCents: discount.discountCents, deliveryFeeCents: discount.deliveryFeeCents, totalCents });
+});
+
+// Creates a brand new quote: base_number/sequence/revision 0, numbered
+// PA-Q-YYYY-NNNN (rule 11). If `supersedes` names one or more existing
+// quote_numbers (rule 14's "split an enquiry by availability" case, or just
+// replacing an earlier one outright), those are marked superseded first.
+app.post('/api/quotes', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const year = new Date().getUTCFullYear();
+  const sequence = getNextQuoteSequence(organizationId, year);
+  const baseNumber = formatBaseQuoteNumber(year, sequence);
+  const quoteNumber = formatQuoteNumber(baseNumber, 0);
+
+  const result = createQuoteRow({ baseNumber, revision: 0, quoteNumber, year, sequence, body: req.body ?? {} });
+  if ('error' in result) {
+    return res.status(400).json({ error: result.error });
+  }
+
+  applySupersedes(parseSupersedes(req.body?.supersedes), quoteNumber);
+  res.json({ quoteNumber: result.quoteNumber });
+});
+
+// Creates the next revision of an existing quote (rule 12): same
+// base_number, revision + 1, a fresh -R suffix. Accepts either the base
+// number or a specific revision's display number -- either way it revises
+// whichever revision is currently latest. The superseded row's
+// superseded_by is set to the new revision; the new row's own `supersedes`
+// also records it, so either direction can be read off either row.
+app.post('/api/quotes/:quoteNumber/revise', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const { base } = splitQuoteNumber(req.params.quoteNumber);
+  const latest = db
+    .prepare(`SELECT * FROM quotes WHERE organization_id = ? AND base_number = ? ORDER BY revision DESC LIMIT 1`)
+    .get(organizationId, base) as QuoteRow | undefined;
+  if (!latest) {
+    return res.status(404).json({ error: `No quote found for ${req.params.quoteNumber}` });
+  }
+
+  const revision = latest.revision + 1;
+  const quoteNumber = formatQuoteNumber(base, revision);
+  const body = { ...(req.body ?? {}), supersedes: [...parseSupersedes(req.body?.supersedes), latest.quote_number] };
+
+  const result = createQuoteRow({ baseNumber: base, revision, quoteNumber, year: latest.year, sequence: latest.sequence, body });
+  if ('error' in result) {
+    return res.status(400).json({ error: result.error });
+  }
+
+  applySupersedes(parseSupersedes(body.supersedes), quoteNumber);
+  res.json({ quoteNumber: result.quoteNumber });
+});
+
+// Moves a quote through draft -> sent -> accepted/declined/expired.
+// Accepting records accepted_at only -- per rule 11 that's when the next PA
+// invoice number gets issued and the quote references it, but assigning
+// that number and generating the actual invoice (Phase C) is deliberately
+// not done here: a quote's items may not even map to real catalog variants
+// (see resolveQuoteItems above), and acceptance doesn't by itself mean paid
+// or ready to ship.
+const VALID_QUOTE_STATUSES = ['sent', 'accepted', 'declined', 'expired'];
+app.post('/api/quotes/:quoteNumber/status', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const status = req.body?.status as string | undefined;
+  if (!status || !VALID_QUOTE_STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${VALID_QUOTE_STATUSES.join(', ')}` });
+  }
+
+  const quote = db
+    .prepare(`SELECT id FROM quotes WHERE organization_id = ? AND quote_number = ?`)
+    .get(organizationId, req.params.quoteNumber) as { id: number } | undefined;
+  if (!quote) {
+    return res.status(404).json({ error: `No quote found for ${req.params.quoteNumber}` });
+  }
+
+  if (status === 'accepted') {
+    db.prepare(`UPDATE quotes SET status = ?, accepted_at = datetime('now') WHERE id = ?`).run(status, quote.id);
+  } else {
+    db.prepare(`UPDATE quotes SET status = ? WHERE id = ?`).run(status, quote.id);
+  }
+
+  res.json({ quoteNumber: req.params.quoteNumber, status });
+});
+
+app.get('/api/quotes', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const status = req.query.status as string | undefined;
+  const rows = status
+    ? db
+        .prepare(`SELECT * FROM quotes WHERE organization_id = ? AND status = ? ORDER BY created_at DESC`)
+        .all(organizationId, status)
+    : db.prepare(`SELECT * FROM quotes WHERE organization_id = ? ORDER BY created_at DESC`).all(organizationId);
+
+  res.json(rows);
+});
+
+app.get('/api/quotes/:quoteNumber', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const quote = db
+    .prepare(`SELECT * FROM quotes WHERE organization_id = ? AND quote_number = ?`)
+    .get(organizationId, req.params.quoteNumber) as QuoteRow | undefined;
+  if (!quote) {
+    return res.status(404).json({ error: `No quote found for ${req.params.quoteNumber}` });
+  }
+
+  res.json({ ...quote, items: getQuoteItems(quote.id) });
 });
 
 app.listen(PORT, () => {

@@ -126,6 +126,68 @@ CREATE TABLE IF NOT EXISTS order_items (
   quantity INTEGER NOT NULL,
   price_cents INTEGER NOT NULL
 );
+
+-- Phase B: quotes, numbered PA-Q-YYYY-NNNN per
+-- finance/invoice-numbering-system.md rule 11. base_number is that string
+-- without a revision suffix and is shared by every revision of the same
+-- quote (revision 0 = the original, 1 = -R1, 2 = -R2, ...); quote_number is
+-- the full display string (base_number, or base_number plus the -R suffix)
+-- and is what every row is addressed by. sequence/year are the quote's own
+-- sequence, separate from the invoice sequence, and reset each year.
+--
+-- Quotes are never deducted from stock (rule 11) and a quote's items can
+-- name a real catalog variant or be entirely freeform -- real quotes
+-- regularly include non-catalog lines (Arasca first-aid items repriced per
+-- rule 13, made-to-order custom logo print) that do not fit order_items'
+-- NOT NULL variant_id. Turning an accepted quote into an invoiced order
+-- (assigning its PA-YYYY-NNNN number, deducting stock once goods actually
+-- ship) is further work, not done by accepting a quote here -- see the
+-- comments in server.ts for exactly where that plugs in.
+CREATE TABLE IF NOT EXISTS quotes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id),
+  base_number TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0,
+  quote_number TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  sequence INTEGER NOT NULL,
+  -- draft | sent | accepted | declined | expired | superseded
+  status TEXT NOT NULL DEFAULT 'draft',
+  customer_name TEXT,
+  customer_email TEXT,
+  customer_phone TEXT,
+  customer_address TEXT,
+  enquiry_ref TEXT,
+  quote_date TEXT NOT NULL,
+  valid_until TEXT NOT NULL,
+  delivery_fee_cents INTEGER NOT NULL DEFAULT 0,
+  subtotal_cents INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  -- Comma-separated quote_number(s) this one replaces -- either a plain
+  -- revision's predecessor, or (rule 14) every part an enquiry was split
+  -- into naming the original it was split from.
+  supersedes TEXT,
+  -- Set on the OLD row once something above replaces it; never touched on
+  -- the replacing row itself.
+  superseded_by TEXT,
+  accepted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (organization_id, quote_number)
+);
+
+CREATE TABLE IF NOT EXISTS quote_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  quote_id INTEGER NOT NULL REFERENCES quotes(id),
+  variant_id INTEGER REFERENCES variants(id),
+  description TEXT NOT NULL,
+  -- in_stock | on_order | subject_to_availability -- informational only,
+  -- per rule 12 ("each line can show availability"); never enforced against
+  -- real stock, since quotes don't reserve or deduct it.
+  availability TEXT,
+  quantity INTEGER NOT NULL,
+  unit_price_cents INTEGER NOT NULL
+);
 `);
 
 export function getOrCreateOrganization(slug: string, name: string): number {
@@ -245,4 +307,31 @@ export function findActiveDiscountCode(organizationId: number, code: string): Di
 
 export function recordDiscountCodeUse(id: number): void {
   db.prepare(`UPDATE discount_codes SET used_count = used_count + 1 WHERE id = ?`).run(id);
+}
+
+// Quote numbers reset each year, counted separately from the invoice
+// sequence. Single Node process + synchronous better-sqlite3, so no extra
+// locking needed to avoid a race on the next number.
+export function getNextQuoteSequence(organizationId: number, year: number): number {
+  const row = db
+    .prepare(`SELECT COALESCE(MAX(sequence), 0) AS maxSeq FROM quotes WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { maxSeq: number };
+  return row.maxSeq + 1;
+}
+
+export function formatBaseQuoteNumber(year: number, sequence: number): string {
+  return `PA-Q-${year}-${String(sequence).padStart(4, '0')}`;
+}
+
+export function formatQuoteNumber(baseNumber: string, revision: number): string {
+  return revision > 0 ? `${baseNumber}-R${revision}` : baseNumber;
+}
+
+// Accepts either a base number ("PA-Q-2026-0001") or a specific revision's
+// display number ("PA-Q-2026-0001-R2") and returns the base plus the
+// revision it named (0 if none).
+export function splitQuoteNumber(input: string): { base: string; revision: number } {
+  const match = input.match(/^(.*)-R(\d+)$/);
+  if (match) return { base: match[1], revision: Number(match[2]) };
+  return { base: input, revision: 0 };
 }

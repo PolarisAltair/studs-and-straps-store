@@ -91,6 +91,35 @@ curl -X POST https://beta.studsandstraps.com/api/orders/manual \
   -d '{"items":[{"variantId":156,"quantity":2}],"paymentMethod":"bank_transfer","discountCode":"EMIL15","deliveryFeeCents":2500}'
 ```
 
+## Quotes (Phase B)
+
+`POST /api/quotes` (admin-key protected, same as manual orders) records a quote the way `finance/invoice-numbering-system.md` rule 11 numbers them: `PA-Q-YYYY-NNNN`, its own sequence separate from invoices, resetting each year. A quote's items can name a real catalog `variantId` (its current price and name are pulled in as defaults — both overridable, since a quote is a price at a point in time, not a live link to the catalog) or be entirely freeform — `description` + `unitPriceCents` with no `variantId` — because real quotes regularly carry lines that aren't in the catalog at all: Arasca first-aid items repriced at ex-VAT + 10% (rule 13), or made-to-order custom logo print at a quoted rate. `availability` (`in_stock` / `on_order` / `subject_to_availability`) is informational only — it's auto-filled from current stock for a catalog item if not given, but never enforced, because **quotes are never deducted from stock** (rule 11) — creating or revising one has no effect on any `stock_pools` row.
+
+```bash
+curl -X POST https://beta.studsandstraps.com/api/quotes \
+  -H "Content-Type: application/json" \
+  -H "x-admin-key: $ADMIN_KEY" \
+  -d '{
+    "customerName": "Beci (Sevens event)",
+    "customerEmail": "asbbalance@gmail.com",
+    "items": [
+      {"variantId": 156, "quantity": 7},
+      {"description": "Cotton gauze swabs 5x5, pk100 (Arasca +10%)", "quantity": 2, "unitPriceCents": 1375, "availability": "on_order"}
+    ],
+    "deliveryFeeCents": 2500
+  }'
+```
+
+`valid_until` defaults to 30 days from the quote date (rule 11's "Valid Until (30 days)"), overridable with `validDays`.
+
+A quote moves `draft → sent → accepted / declined / expired` via `POST /api/quotes/:quoteNumber/status`. Accepting only records `accepted_at` — per rule 11 that's the moment the next PA invoice number would be issued, but actually assigning `PA-YYYY-NNNN` and generating the invoice is Phase C, deliberately not done here (a quote's items don't all map to real catalog variants, and acceptance doesn't by itself mean paid or ready to ship).
+
+A revised quote (rule 12) keeps its number with a new `-R` suffix: `POST /api/quotes/:quoteNumber/revise` (accepts either the base number or any existing revision's number — it always revises whichever revision is currently latest) marks the old revision `superseded` and creates the next one, recording the link both ways (`supersedes` / `superseded_by`).
+
+Splitting one enquiry into several quotes by availability (rule 14 — stock / Taurus order / other sourcing, each its own number) is the same `POST /api/quotes` call with a `supersedes` field naming the quote_number(s) it replaces; each one is marked `superseded` and points at the new number. `supersedes` takes a single string or an array, for splitting into more than one.
+
+`GET /api/quotes` (optionally `?status=`) lists quotes; `GET /api/quotes/:quoteNumber` returns one with its items.
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -102,7 +131,7 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 ## What's not here yet (by design — see the build roadmap)
 
-- Quotes/draft orders, PA-numbered invoices, and a Zoho Books export (Phase B/C)
+- Turning an accepted quote into a PA-numbered invoice (with PDF) and a Zoho Books export (Phase C)
 - The pitch-side and medics-order pages, and the First Aid / medics product range that sells through them (Phase D)
 - Automated Taurus monthly commission reporting (Phase E)
 - Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet
