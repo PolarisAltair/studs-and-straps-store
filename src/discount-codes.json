@@ -1,0 +1,16 @@
+[
+  {
+    "code": "EMIL15",
+    "kind": "percent",
+    "value": 15,
+    "taurus_approved": false,
+    "note": "Polaris-discretionary 15% off, borne by Polaris's own commission, not Taurus. Matches the EMIL15 code used on the Shopify store (e.g. JESS order, PA-2026-0006)."
+  },
+  {
+    "code": "MEDICSDELIVERY",
+    "kind": "free_delivery",
+    "value": 0,
+    "taurus_approved": false,
+    "note": "Zeroes the delivery fee on medics order form orders -- matches the Shopify free-shipping code of the same name."
+  }
+]

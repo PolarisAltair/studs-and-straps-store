@@ -67,14 +67,56 @@ CREATE TABLE IF NOT EXISTS stock_pools (
   UNIQUE (product_id, label)
 );
 
+-- Phase A: enough order-level detail to reconstruct the Taurus monthly
+-- commission reconciliation (list price, discount treatment, delivery
+-- allocation, payment method, cash handling) from real data instead of
+-- rebuilding it by hand every month. subtotal_cents is the list-price sum of
+-- line items (what commission is based on); total_cents is what was actually
+-- collected (subtotal - discount + delivery) -- same meaning total_cents
+-- always had, just now reconciled against the pieces that make it up.
 CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   organization_id INTEGER NOT NULL REFERENCES organizations(id),
   stripe_session_id TEXT UNIQUE,
   status TEXT NOT NULL DEFAULT 'pending',
   email TEXT,
+  -- 'card' (Stripe), 'bank_transfer', 'cash', or 'paypal'. Only 'card' goes
+  -- through Stripe; the others are recorded directly (see POST
+  -- /api/orders/manual) for the institutional/B2B sales that are mostly paid
+  -- outside the cart checkout today.
+  payment_method TEXT NOT NULL DEFAULT 'card',
+  subtotal_cents INTEGER NOT NULL DEFAULT 0,
+  discount_cents INTEGER NOT NULL DEFAULT 0,
+  discount_code TEXT,
+  -- 'taurus_approved' (commission = 20% of the net amount collected) or
+  -- 'polaris_discretionary' (commission = 20% of list, discount deducted
+  -- from Polaris's own commission) -- see finance/taurus-monthly-reports.md
+  -- 2.3. NULL when discount_cents is 0.
+  discount_source TEXT,
+  delivery_fee_cents INTEGER NOT NULL DEFAULT 0,
   total_cents INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Discount codes, organization-scoped. 'percent' and 'fixed_cents' reduce
+-- the goods subtotal; 'free_delivery' zeroes the delivery fee instead (e.g.
+-- MEDICSDELIVERY) and ignores the value column. taurus_approved marks a discount as
+-- one Taurus has agreed to bear (commission computed on the net amount)
+-- rather than one Polaris is granting at its own discretion (commission
+-- unaffected, borne entirely by Polaris) -- see discount_source above.
+CREATE TABLE IF NOT EXISTS discount_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id),
+  code TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  value INTEGER NOT NULL DEFAULT 0,
+  taurus_approved INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  max_uses INTEGER,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
+  UNIQUE (organization_id, code)
 );
 
 CREATE TABLE IF NOT EXISTS order_items (
@@ -145,4 +187,62 @@ if (!columnExists('variants', 'pool_id')) {
 }
 if (!columnExists('variants', 'pack_size')) {
   db.exec(`ALTER TABLE variants ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 1`);
+}
+
+// --- One-time migration for databases created before Phase A's order detail ---
+// Same idea again: `orders` already exists on the live database without these
+// columns. Every pre-existing order predates discounts/delivery fees/payment
+// methods entirely (the feature didn't exist yet), so subtotal_cents is
+// backfilled from the existing total_cents -- a correct reconstruction, not
+// an approximation, since there was nothing to discount or add delivery to.
+if (!columnExists('orders', 'payment_method')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'card'`);
+}
+if (!columnExists('orders', 'subtotal_cents')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN subtotal_cents INTEGER NOT NULL DEFAULT 0`);
+  db.exec(`UPDATE orders SET subtotal_cents = total_cents WHERE subtotal_cents = 0`);
+}
+if (!columnExists('orders', 'discount_cents')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0`);
+}
+if (!columnExists('orders', 'discount_code')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN discount_code TEXT`);
+}
+if (!columnExists('orders', 'discount_source')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN discount_source TEXT`);
+}
+if (!columnExists('orders', 'delivery_fee_cents')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN delivery_fee_cents INTEGER NOT NULL DEFAULT 0`);
+}
+if (!columnExists('orders', 'notes')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN notes TEXT`);
+}
+
+export type DiscountCode = {
+  id: number;
+  code: string;
+  kind: 'percent' | 'fixed_cents' | 'free_delivery';
+  value: number;
+  taurus_approved: number;
+  max_uses: number | null;
+  used_count: number;
+  expires_at: string | null;
+};
+
+// Looks up an active, not-expired, not-exhausted discount code, case-
+// insensitive (codes are conventionally shouted, but typing shouldn't matter).
+export function findActiveDiscountCode(organizationId: number, code: string): DiscountCode | undefined {
+  return db
+    .prepare(
+      `SELECT id, code, kind, value, taurus_approved, max_uses, used_count, expires_at
+       FROM discount_codes
+       WHERE organization_id = ? AND UPPER(code) = UPPER(?) AND active = 1
+         AND (expires_at IS NULL OR expires_at > datetime('now'))
+         AND (max_uses IS NULL OR used_count < max_uses)`
+    )
+    .get(organizationId, code) as DiscountCode | undefined;
+}
+
+export function recordDiscountCodeUse(id: number): void {
+  db.prepare(`UPDATE discount_codes SET used_count = used_count + 1 WHERE id = ?`).run(id);
 }

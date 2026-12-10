@@ -8,6 +8,7 @@
     "start": "tsx src/server.ts",
     "seed": "tsx src/seed.ts",
     "update-stock": "tsx src/update-stock.ts",
+    "update-discounts": "tsx src/update-discounts.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

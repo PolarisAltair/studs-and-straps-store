@@ -60,6 +60,37 @@ A product/variant with no pool (currently just the custom logo-print tape, which
 
 One known limitation: stock is checked at the moment a checkout session is created, not reserved for the few minutes the customer is on the Stripe payment page. Two near-simultaneous checkouts for the last unit of something could both pass that check before either completes payment — a real but narrow race, and not something this pass tries to close (a proper reservation/hold system is further Phase 2 work, not a one-line fix).
 
+## Payments, discounts, and manual orders (Phase A)
+
+Every order now tracks more than one `total_cents` figure, because the Taurus Tape Ltd commission agreement needs to see the pieces separately: `payment_method` (`card` / `bank_transfer` / `cash` / `paypal`), `subtotal_cents` (before any discount), `discount_cents`, `discount_code` (if one was used), `discount_source`, and `delivery_fee_cents`. `total_cents` keeps its existing meaning — the amount actually collected, i.e. `subtotal_cents - discount_cents + delivery_fee_cents`.
+
+`discount_source` is either `taurus_approved` or `polaris_discretionary`, and it's the field the monthly Taurus commission report hinges on: a Taurus-approved discount still counts the full discounted price as what Taurus earns its 20% on, while a Polaris-discretionary discount (one Taurus never signed off on) is borne by Polaris alone and excluded from Taurus's cost base. Every discount needs this classification — whether it comes in through a stored discount code (which carries its own `taurus_approved` flag) or as an ad-hoc amount on a manual order (where `discountSource` must be supplied explicitly alongside `discountCents`, or the order is rejected).
+
+### Discount codes
+
+The `discount_codes` table holds organization-scoped codes, looked up case-insensitively. Three kinds:
+
+- `percent` — a percentage off the subtotal
+- `fixed_cents` — a flat amount off
+- `free_delivery` — zeroes the delivery fee, regardless of what was requested
+
+Each code carries its own `taurus_approved` flag, plus optional `max_uses` / `expires_at` / `active` guards. `src/discount-codes.json` is the source list — currently `EMIL15` (15% off, Polaris-discretionary, matching its historical Shopify usage) and `MEDICSDELIVERY` (free delivery, Polaris-discretionary). `npm run update-discounts` upserts it into the database; re-running it is safe (it never resets `used_count`).
+
+`POST /api/checkout` accepts an optional `discountCode` and applies it via an ad-hoc Stripe coupon created at checkout time (Stripe Checkout line items can't go negative, so the coupon is how the locally-computed discount and what Stripe actually charges stay in sync).
+
+### Manual orders (bank transfer, cash, PayPal)
+
+Not every sale should have to go through Stripe's cart checkout — a pitch-side cash sale or a bank transfer from an existing customer needs to be recorded without one. `POST /api/orders/manual` does that: it's protected by a shared-secret `x-admin-key` header (checked against the `ADMIN_KEY` env var), validates the cart against real stock the same way checkout does, creates the order immediately as `status='paid'` (no Stripe session involved), and decrements stock right away through the same pool-aware logic the webhook uses.
+
+It accepts either a `discountCode`, or an ad-hoc `discountCents` with a required `discountSource` — the endpoint has no way to infer Taurus-vs-Polaris for a discount that isn't a known code, so it insists on being told.
+
+```bash
+curl -X POST https://beta.studsandstraps.com/api/orders/manual \
+  -H "Content-Type: application/json" \
+  -H "x-admin-key: $ADMIN_KEY" \
+  -d '{"items":[{"variantId":156,"quantity":2}],"paymentMethod":"bank_transfer","discountCode":"EMIL15","deliveryFeeCents":2500}'
+```
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -71,7 +102,9 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 ## What's not here yet (by design — see the build roadmap)
 
-- Admin screens for products/orders, and PA-numbered quotes/invoices (Phase 2)
-- Wiring order events into the existing stock-tracking system (Phase 2)
-- The pitch-side and medics-order pages, and the First Aid / medics product range that sells through them (Phase 3)
-- Real stock levels (every variant currently seeds with a placeholder — see "Product catalogue" above)
+- Quotes/draft orders, PA-numbered invoices, and a Zoho Books export (Phase B/C)
+- The pitch-side and medics-order pages, and the First Aid / medics product range that sells through them (Phase D)
+- Automated Taurus monthly commission reporting (Phase E)
+- Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet
+- Order confirmation emails, static/legal pages, and PayPal as an actual payment rail rather than just a recordable `payment_method` (Phase H)
+- Live Stripe keys, confirmed DB backups, and the DNS cutover itself (Phase I)
