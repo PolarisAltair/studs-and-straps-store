@@ -968,6 +968,7 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
         payment_method: string;
         subtotal_cents: number;
         discount_cents: number;
+        discount_code: string | null;
         discount_source: string | null;
         delivery_fee_cents: number;
         total_cents: number;
@@ -980,6 +981,26 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
     | undefined;
   if (!order) {
     return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+
+  // A known discount code's kind/value gives a precise label ("Discount
+  // (15%)"); an ad-hoc discount (no code) just gets a generic one, noting
+  // when it's Taurus-approved since that's the detail that matters for
+  // commission reconciliation.
+  let discountLabel: string | null = null;
+  if (order.discount_cents > 0) {
+    const code = order.discount_code
+      ? (db
+          .prepare(`SELECT kind, value FROM discount_codes WHERE organization_id = ? AND UPPER(code) = UPPER(?)`)
+          .get(organizationId, order.discount_code) as { kind: string; value: number } | undefined)
+      : undefined;
+    if (code?.kind === 'percent') {
+      discountLabel = `Discount (${code.value}%)`;
+    } else if (order.discount_source === 'taurus_approved') {
+      discountLabel = 'Discount (Taurus-approved)';
+    } else {
+      discountLabel = 'Discount';
+    }
   }
 
   const invoice = db.prepare(`SELECT invoice_number, created_at, void, void_reason FROM invoices WHERE order_id = ?`).get(
@@ -1010,6 +1031,7 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
       subtotalCents: order.subtotal_cents,
       discountCents: order.discount_cents,
       discountSource: order.discount_source,
+      discountLabel,
       deliveryFeeCents: order.delivery_fee_cents,
       totalCents: order.total_cents,
       notes: order.notes,
