@@ -1,10 +1,14 @@
 import 'dotenv/config';
-import { db } from './db.js';
+import { db, getOrCreateOrganization } from './db.js';
+
+const ORG_SLUG = process.env.ORG_SLUG || 'studsandstraps';
+const ORG_NAME = process.env.ORG_NAME || 'Studs & Straps';
+const organizationId = getOrCreateOrganization(ORG_SLUG, ORG_NAME);
 
 const insertProduct = db.prepare(
-  `INSERT OR IGNORE INTO products (slug, name, description, image_url) VALUES (?, ?, ?, ?)`
+  `INSERT OR IGNORE INTO products (organization_id, slug, name, description, image_url) VALUES (?, ?, ?, ?, ?)`
 );
-const getProductId = db.prepare(`SELECT id FROM products WHERE slug = ?`);
+const getProductId = db.prepare(`SELECT id FROM products WHERE organization_id = ? AND slug = ?`);
 const insertVariant = db.prepare(
   `INSERT INTO variants (product_id, name, price_cents, stock) VALUES (?, ?, ?, ?)`
 );
@@ -16,8 +20,8 @@ function seedProduct(
   description: string,
   variants: [name: string, priceCents: number, stock: number][]
 ) {
-  insertProduct.run(slug, name, description, null);
-  const product = getProductId.get(slug) as { id: number };
+  insertProduct.run(organizationId, slug, name, description, null);
+  const product = getProductId.get(organizationId, slug) as { id: number };
   const existing = (countVariants.get(product.id) as { n: number }).n;
   if (existing === 0) {
     for (const [variantName, priceCents, stock] of variants) {

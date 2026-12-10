@@ -31,6 +31,11 @@ Copy the `whsec_...` value it prints into `.env` as `STRIPE_WEBHOOK_SECRET`.
 | `DB_FILE` | SQLite file path |
 | `STRIPE_SECRET_KEY` | Stripe secret key (test or live) |
 | `STRIPE_WEBHOOK_SECRET` | Signing secret for the `/webhooks/stripe` endpoint |
+| `ORG_SLUG` / `ORG_NAME` | Which organization this deployment serves — see "Organizations" below |
+
+## Organizations
+
+Every product and order belongs to an `organizations` row, even though today there's only one (`studsandstraps`). This is the seam for later growth: Polaris Altair's brands (Studs & Straps, Sport101) may eventually spin off into separate legal entities, and Sport101 clubs may want to log their own kit inventory and sell to members through this same kind of backend. Adding either later is "run another deployment with its own `ORG_SLUG`/`ORG_NAME`" (or, for true multiple-organizations-in-one-deployment, resolving the organization per request instead of once at startup) — not a schema change. It's also the natural key for the eventual Zoho Books e-invoicing integration: which organization a sale belongs to is what decides which Zoho Books organization and invoice-number sequence its invoice gets created under.
 
 ## Deploying (shares the Sport101 server)
 

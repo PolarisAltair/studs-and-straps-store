@@ -2,13 +2,23 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db } from './db.js';
+import { db, getOrCreateOrganization } from './db.js';
 import { stripe } from './stripe.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DOMAIN = process.env.DOMAIN || `localhost:${PORT}`;
 const PROTOCOL = process.env.NODE_ENV === 'production' ? 'https' : 'http';
+
+// Which organization this running instance serves. One deployment = one
+// organization for now (today: just this brand) — resolved from env rather
+// than hardcoded so a future deployment (another brand, a Sport101 club) is
+// a config change, not a code change. True multi-tenant-in-one-deployment
+// (resolving the organization per request, e.g. by subdomain) can replace
+// this single lookup later without touching the schema.
+const ORG_SLUG = process.env.ORG_SLUG || 'studsandstraps';
+const ORG_NAME = process.env.ORG_NAME || 'Studs & Straps';
+const organizationId = getOrCreateOrganization(ORG_SLUG, ORG_NAME);
 
 const app = express();
 
@@ -65,8 +75,8 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 
 app.get('/api/products', (_req, res) => {
   const products = db
-    .prepare(`SELECT id, slug, name, description, image_url FROM products WHERE active = 1`)
-    .all() as {
+    .prepare(`SELECT id, slug, name, description, image_url FROM products WHERE organization_id = ? AND active = 1`)
+    .all(organizationId) as {
     id: number;
     slug: string;
     name: string;
@@ -93,7 +103,7 @@ app.post('/api/checkout', async (req, res) => {
   const variantStmt = db.prepare(
     `SELECT v.id, v.name, v.price_cents, v.stock, p.name as product_name
      FROM variants v JOIN products p ON p.id = v.product_id
-     WHERE v.id = ?`
+     WHERE v.id = ? AND p.organization_id = ?`
   );
 
   type LineItem = {
@@ -109,7 +119,7 @@ app.post('/api/checkout', async (req, res) => {
   let total = 0;
 
   for (const item of items) {
-    const variant = variantStmt.get(item.variantId) as
+    const variant = variantStmt.get(item.variantId, organizationId) as
       | { id: number; name: string; price_cents: number; stock: number; product_name: string }
       | undefined;
     if (!variant) {
@@ -137,14 +147,14 @@ app.post('/api/checkout', async (req, res) => {
   });
 
   const { lastInsertRowid: orderId } = db
-    .prepare(`INSERT INTO orders (stripe_session_id, status, total_cents) VALUES (?, 'pending', ?)`)
-    .run(session.id, total);
+    .prepare(`INSERT INTO orders (organization_id, stripe_session_id, status, total_cents) VALUES (?, ?, 'pending', ?)`)
+    .run(organizationId, session.id, total);
 
   const insertItem = db.prepare(
     `INSERT INTO order_items (order_id, variant_id, quantity, price_cents) VALUES (?, ?, ?, ?)`
   );
   for (const item of items) {
-    const variant = variantStmt.get(item.variantId) as { price_cents: number };
+    const variant = variantStmt.get(item.variantId, organizationId) as { price_cents: number };
     insertItem.run(orderId, item.variantId, item.quantity, variant.price_cents);
   }
 
