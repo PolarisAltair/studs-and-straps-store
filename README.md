@@ -120,6 +120,30 @@ Splitting one enquiry into several quotes by availability (rule 14 — stock / T
 
 `GET /api/quotes` (optionally `?status=`) lists quotes; `GET /api/quotes/:quoteNumber` returns one with its items.
 
+## Invoices (Phase C)
+
+Every sale eventually gets a PA-numbered invoice for the books, regardless of how it was sold — cart checkout, a manual bank/cash/PayPal sale, or one converted from an accepted quote. `POST /api/orders/:orderId/invoice` allocates the next `PA-YYYY-NNNN` (idempotent — calling it again just returns the number already assigned) and `GET /api/orders/:orderId/invoice.pdf` renders the PDF, always from the order's *current* data: subtotal/discount/delivery/total, items, and a status mark that reflects whatever the order's real `status`/`paid_at`/`delivered_at` are right now (`PAID & DELIVERED`, `PAID`, `DELIVERED · PAYMENT PENDING`, or `PAYMENT DUE` — rules 8 and 10). There's no separately-stored invoice status to go stale: mark an order paid or delivered and the next PDF fetch reflects it immediately.
+
+**Before this app issues a single real invoice**, seed the sequence with the last number already in `finance/invoice-numbering-system.md`'s register — this is not optional:
+
+```bash
+curl -X POST https://beta.studsandstraps.com/api/invoices/seed-sequence \
+  -H "Content-Type: application/json" -H "x-admin-key: $ADMIN_KEY" \
+  -d '{"year": 2026, "lastIssuedSequence": 16}'
+```
+
+Without this, the app would start from `PA-2026-0001` and collide with an invoice already issued by hand. `getNextInvoiceSequence` refuses outright to allocate a number for a year that hasn't been seeded, rather than silently defaulting to 0 — an unseeded year fails loudly instead of quietly colliding. Seeding only moves the counter forward; it refuses to lower it.
+
+An accepted quote becomes an order via `POST /api/quotes/:quoteNumber/order` (copies its items — catalog or freeform — customer details and totals; idempotent, same as invoicing). This deliberately does **not** decrement stock or assign an invoice number by itself — those are the separate `POST /api/orders/:orderId/delivered` and `POST /api/orders/:orderId/invoice` calls, because a quote-derived sale's stock should only be committed once goods actually ship, not the moment the quote is accepted (matching how the real register shows stock "deducted on delivery", sometimes days after payment). `decrementStockForOrder` now guards against running twice for the same order (`orders.stock_decremented_at`) — safe to call `/delivered` on any order regardless of whether its stock was already decremented at payment time (checkout, manual sale) or is only decremented now (quote-derived).
+
+`POST /api/orders/:orderId/mark-paid` records payment arriving after the invoice was issued (the normal case for a quote-derived sale) — `paymentMethod`, optional `paymentReference`. `POST /api/invoices/:invoiceNumber/void` marks an invoice VOID with a required reason, keeping its number rather than reissuing it (rule 3).
+
+**Not done here, by design:**
+- The PDF's business/bank details come from env vars (`INVOICE_ISSUER_*`, `INVOICE_BANK_*` — see `.env.example`), left blank until you fill them in on the server. Unset, they render as visible `[Set ... in .env]` placeholders on the PDF itself rather than blank or fabricated — fill these in with the real values before sending a generated invoice to an actual customer.
+- Credit notes (`PA-CN-YYYY-NNNN`) and delivery notes (`DN-YYYY-NNNN`) aren't built — both have their own sequence in the numbering doc and are a natural next step, just not in this pass.
+- A "PAY ONLINE" link on the invoice PDF (rule 15a) isn't built — that needs a one-off Stripe payment link tied back to marking the order paid, which is its own small feature.
+- No admin UI for any of this yet (Phase G) — it's all bare endpoints for now, same as quotes and manual orders.
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -131,7 +155,7 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 ## What's not here yet (by design — see the build roadmap)
 
-- Turning an accepted quote into a PA-numbered invoice (with PDF) and a Zoho Books export (Phase C)
+- Credit notes and delivery notes (their own PA-CN / DN sequences), a "PAY ONLINE" link on invoices, and a Zoho Books export — see "Invoices (Phase C)" above for exactly what's deferred and why
 - The pitch-side and medics-order pages, and the First Aid / medics product range that sells through them (Phase D)
 - Automated Taurus monthly commission reporting (Phase E)
 - Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet

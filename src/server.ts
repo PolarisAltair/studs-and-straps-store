@@ -11,8 +11,12 @@ import {
   formatBaseQuoteNumber,
   formatQuoteNumber,
   splitQuoteNumber,
+  getNextInvoiceSequence,
+  formatInvoiceNumber,
+  seedInvoiceSequence,
 } from './db.js';
 import { stripe } from './stripe.js';
+import { renderInvoicePdf } from './invoice-pdf.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -149,24 +153,46 @@ const decrementVariantStockStmt = db.prepare(`UPDATE variants SET stock = MAX(0,
 // the same on_hand rolls) — for those, decrement the pool by quantity *
 // pack_size, not the variant's own `stock` column. A variant with no pool
 // (made-to-order items like the custom logo-print tape) falls back to its
-// own `stock` column.
+// own `stock` column. A freeform line (no variant_id at all — a quote-
+// derived item with nothing in the catalog) has no stock to touch and is
+// skipped entirely.
 function decrementStockForOrder(orderId: number): void {
   const items = db
     .prepare(
-      `SELECT variant_id, quantity, v.pool_id, v.pack_size
+      `SELECT oi.variant_id, oi.quantity, v.pool_id, v.pack_size
        FROM order_items oi
-       JOIN variants v ON v.id = oi.variant_id
+       LEFT JOIN variants v ON v.id = oi.variant_id
        WHERE oi.order_id = ?`
     )
-    .all(orderId) as { variant_id: number; quantity: number; pool_id: number | null; pack_size: number }[];
+    .all(orderId) as {
+    variant_id: number | null;
+    quantity: number;
+    pool_id: number | null;
+    pack_size: number | null;
+  }[];
 
   for (const item of items) {
+    if (item.variant_id == null) continue;
     if (item.pool_id != null) {
-      decrementPoolStmt.run(item.quantity * item.pack_size, item.pool_id);
+      decrementPoolStmt.run(item.quantity * item.pack_size!, item.pool_id);
     } else {
       decrementVariantStockStmt.run(item.quantity, item.variant_id);
     }
   }
+}
+
+// Guards decrementStockForOrder so it only ever runs once per order, no
+// matter which of several call sites reaches it (Stripe webhook, manual
+// order creation, or the delivered-at step for a quote-derived order whose
+// stock was deliberately left untouched until now) — see
+// orders.stock_decremented_at's comment in db.ts.
+function decrementStockForOrderOnce(orderId: number): void {
+  const already = db.prepare(`SELECT stock_decremented_at FROM orders WHERE id = ?`).get(orderId) as
+    | { stock_decremented_at: string | null }
+    | undefined;
+  if (already?.stock_decremented_at) return;
+  decrementStockForOrder(orderId);
+  db.prepare(`UPDATE orders SET stock_decremented_at = datetime('now') WHERE id = ?`).run(orderId);
 }
 
 function requireAdminKey(req: express.Request, res: express.Response): boolean {
@@ -420,7 +446,7 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
     };
 
     db.prepare(
-      `UPDATE orders SET status = 'paid', email = COALESCE(?, email) WHERE stripe_session_id = ?`
+      `UPDATE orders SET status = 'paid', paid_at = datetime('now'), email = COALESCE(?, email) WHERE stripe_session_id = ?`
     ).run(session.customer_details?.email ?? null, session.id);
 
     const order = db
@@ -428,7 +454,7 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
       .get(session.id) as { id: number; discount_code: string | null } | undefined;
 
     if (order) {
-      decrementStockForOrder(order.id);
+      decrementStockForOrderOnce(order.id);
       if (order.discount_code) {
         const code = findActiveDiscountCode(organizationId, order.discount_code);
         // findActiveDiscountCode also checks max_uses/expiry — a code used
@@ -550,10 +576,10 @@ app.post('/api/checkout', async (req, res) => {
     );
 
   const insertItem = db.prepare(
-    `INSERT INTO order_items (order_id, variant_id, quantity, price_cents) VALUES (?, ?, ?, ?)`
+    `INSERT INTO order_items (order_id, variant_id, description, quantity, price_cents) VALUES (?, ?, ?, ?, ?)`
   );
   for (const line of lines) {
-    insertItem.run(orderId, line.variantId, line.quantity, line.priceCents);
+    insertItem.run(orderId, line.variantId, `${line.productName} — ${line.name}`, line.quantity, line.priceCents);
   }
 
   res.json({ url: session.url });
@@ -616,14 +642,19 @@ app.post('/api/orders/manual', (req, res) => {
   const totalCents = Math.max(0, subtotalCents - discount.discountCents + discount.deliveryFeeCents);
   const email = typeof req.body?.email === 'string' ? req.body.email : null;
   const notes = typeof req.body?.notes === 'string' ? req.body.notes : null;
+  const customerName = typeof req.body?.customerName === 'string' ? req.body.customerName : null;
+  const customerAddress = typeof req.body?.customerAddress === 'string' ? req.body.customerAddress : null;
+  const customerPhone = typeof req.body?.customerPhone === 'string' ? req.body.customerPhone : null;
+  const paymentReference = typeof req.body?.paymentReference === 'string' ? req.body.paymentReference : null;
 
   const { lastInsertRowid: orderId } = db
     .prepare(
       `INSERT INTO orders
          (organization_id, status, email, payment_method, subtotal_cents,
           discount_cents, discount_code, discount_source, delivery_fee_cents,
-          total_cents, notes)
-       VALUES (?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          total_cents, notes, customer_name, customer_address, customer_phone,
+          payment_reference, paid_at)
+       VALUES (?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
     )
     .run(
       organizationId,
@@ -635,17 +666,21 @@ app.post('/api/orders/manual', (req, res) => {
       discount.discountSource,
       discount.deliveryFeeCents,
       totalCents,
-      notes
+      notes,
+      customerName,
+      customerAddress,
+      customerPhone,
+      paymentReference
     );
 
   const insertItem = db.prepare(
-    `INSERT INTO order_items (order_id, variant_id, quantity, price_cents) VALUES (?, ?, ?, ?)`
+    `INSERT INTO order_items (order_id, variant_id, description, quantity, price_cents) VALUES (?, ?, ?, ?, ?)`
   );
   for (const line of lines) {
-    insertItem.run(orderId, line.variantId, line.quantity, line.priceCents);
+    insertItem.run(orderId, line.variantId, `${line.productName} — ${line.name}`, line.quantity, line.priceCents);
   }
 
-  decrementStockForOrder(Number(orderId));
+  decrementStockForOrderOnce(Number(orderId));
   if (discount.codeId != null) {
     recordDiscountCodeUse(discount.codeId);
   }
@@ -760,6 +795,313 @@ app.get('/api/quotes/:quoteNumber', (req, res) => {
   }
 
   res.json({ ...quote, items: getQuoteItems(quote.id) });
+});
+
+// --- Invoices and fulfilment (Phase C) -------------------------------------
+//
+// An invoice is just "this order was assigned PA-YYYY-NNNN on this date" --
+// it has no stored status of its own. The PDF is always rendered fresh from
+// the order's current status/delivered_at/paid_at, so marking an order paid
+// or delivered later is immediately reflected next time the PDF is fetched,
+// with nothing to keep in sync by hand.
+//
+// MUST-SEED WARNING: finance/invoice-numbering-system.md's register already
+// has real PA invoice numbers issued by hand (up to PA-2026-0016 as of the
+// doc's last update, almost certainly more by now). getNextInvoiceSequence
+// refuses to allocate a number for a year with no invoice_sequence_state
+// row, so POST /api/invoices/seed-sequence MUST be called once, with
+// whatever the real last-issued number is, before this app issues its first
+// invoice -- otherwise it would start again from PA-2026-0001 and collide
+// with Mediclinic's real invoice of that number.
+app.post('/api/invoices/seed-sequence', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const year = Number(req.body?.year);
+  const lastIssuedSequence = Number(req.body?.lastIssuedSequence);
+  if (!Number.isInteger(year) || year < 2000) {
+    return res.status(400).json({ error: 'year must be a valid 4-digit year' });
+  }
+  if (!Number.isInteger(lastIssuedSequence) || lastIssuedSequence < 0) {
+    return res.status(400).json({ error: 'lastIssuedSequence must be a non-negative integer' });
+  }
+
+  const result = seedInvoiceSequence(organizationId, year, lastIssuedSequence);
+  if ('error' in result) {
+    return res.status(409).json({ error: result.error });
+  }
+  res.json({
+    year,
+    lastSequence: result.lastSequence,
+    nextInvoiceNumber: formatInvoiceNumber(year, result.lastSequence + 1),
+  });
+});
+
+// Converts an accepted quote into an order: copies its items (catalog or
+// freeform, same as the quote carried), customer details, and totals
+// (quotes don't currently support a discount of their own, so
+// discount_cents stays 0). Deliberately does NOT decrement stock -- a
+// quote-derived sale's stock is only committed once goods actually ship,
+// via POST /api/orders/:orderId/delivered -- and does NOT assign an invoice
+// number by itself (a separate POST /api/orders/:orderId/invoice call).
+// Idempotent: calling it again for the same quote returns the order already
+// created rather than double-booking the sale.
+app.post('/api/quotes/:quoteNumber/order', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const quote = db
+    .prepare(`SELECT * FROM quotes WHERE organization_id = ? AND quote_number = ?`)
+    .get(organizationId, req.params.quoteNumber) as QuoteRow | undefined;
+  if (!quote) {
+    return res.status(404).json({ error: `No quote found for ${req.params.quoteNumber}` });
+  }
+  if (quote.status !== 'accepted') {
+    return res.status(400).json({ error: `Quote must be accepted first (currently: ${quote.status})` });
+  }
+
+  const existing = db
+    .prepare(`SELECT id FROM orders WHERE organization_id = ? AND quote_number = ?`)
+    .get(organizationId, quote.quote_number) as { id: number } | undefined;
+  if (existing) {
+    return res.json({ orderId: existing.id, alreadyExisted: true });
+  }
+
+  const paymentMethod = (req.body?.paymentMethod as string | undefined) || 'bank_transfer';
+  if (!['bank_transfer', 'cash', 'paypal'].includes(paymentMethod)) {
+    return res.status(400).json({ error: 'paymentMethod must be bank_transfer, cash, or paypal' });
+  }
+
+  const quoteItems = db
+    .prepare(`SELECT variant_id, description, quantity, unit_price_cents FROM quote_items WHERE quote_id = ?`)
+    .all(quote.id) as { variant_id: number | null; description: string; quantity: number; unit_price_cents: number }[];
+
+  const { lastInsertRowid: orderId } = db
+    .prepare(
+      `INSERT INTO orders
+         (organization_id, status, email, payment_method, subtotal_cents,
+          delivery_fee_cents, total_cents, notes, customer_name,
+          customer_address, customer_phone, quote_number)
+       VALUES (?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      organizationId,
+      quote.customer_email,
+      paymentMethod,
+      quote.subtotal_cents,
+      quote.delivery_fee_cents,
+      quote.total_cents,
+      quote.notes,
+      quote.customer_name,
+      quote.customer_address,
+      quote.customer_phone,
+      quote.quote_number
+    );
+
+  const insertItem = db.prepare(
+    `INSERT INTO order_items (order_id, variant_id, description, quantity, price_cents) VALUES (?, ?, ?, ?, ?)`
+  );
+  for (const item of quoteItems) {
+    insertItem.run(orderId, item.variant_id, item.description, item.quantity, item.unit_price_cents);
+  }
+
+  res.json({
+    orderId: Number(orderId),
+    subtotalCents: quote.subtotal_cents,
+    deliveryFeeCents: quote.delivery_fee_cents,
+    totalCents: quote.total_cents,
+  });
+});
+
+// Allocates the next PA-YYYY-NNNN for an order (idempotent -- returns the
+// existing number rather than erroring if already invoiced). Works on any
+// order regardless of origin: cart checkout, a manual bank/cash/PayPal
+// sale, or one converted from an accepted quote -- every sale eventually
+// needs an invoice number for the books, same as the real Shopify-era
+// orders in the register. Sequence allocation and the invoice row are
+// inserted in one transaction so a failed insert can never "burn" a
+// sequence number that then never appears on any real invoice.
+const assignInvoiceNumber = db.transaction((orderId: number, year: number): string => {
+  const sequence = getNextInvoiceSequence(organizationId, year);
+  const invoiceNumber = formatInvoiceNumber(year, sequence);
+  db.prepare(
+    `INSERT INTO invoices (organization_id, invoice_number, year, sequence, order_id) VALUES (?, ?, ?, ?, ?)`
+  ).run(organizationId, invoiceNumber, year, sequence, orderId);
+  return invoiceNumber;
+});
+
+app.post('/api/orders/:orderId/invoice', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const orderId = Number(req.params.orderId);
+  const order = db
+    .prepare(`SELECT id FROM orders WHERE id = ? AND organization_id = ?`)
+    .get(orderId, organizationId) as { id: number } | undefined;
+  if (!order) {
+    return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+
+  const existing = db.prepare(`SELECT invoice_number FROM invoices WHERE order_id = ?`).get(orderId) as
+    | { invoice_number: string }
+    | undefined;
+  if (existing) {
+    return res.json({ invoiceNumber: existing.invoice_number, alreadyExisted: true });
+  }
+
+  try {
+    const invoiceNumber = assignInvoiceNumber(orderId, new Date().getUTCFullYear());
+    res.json({ invoiceNumber });
+  } catch (err) {
+    res.status(409).json({ error: (err as Error).message });
+  }
+});
+
+app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const orderId = Number(req.params.orderId);
+  const order = db.prepare(`SELECT * FROM orders WHERE id = ? AND organization_id = ?`).get(orderId, organizationId) as
+    | {
+        status: string;
+        customer_name: string | null;
+        customer_address: string | null;
+        customer_phone: string | null;
+        email: string | null;
+        payment_method: string;
+        subtotal_cents: number;
+        discount_cents: number;
+        discount_source: string | null;
+        delivery_fee_cents: number;
+        total_cents: number;
+        notes: string | null;
+        quote_number: string | null;
+        delivered_at: string | null;
+        paid_at: string | null;
+        payment_reference: string | null;
+      }
+    | undefined;
+  if (!order) {
+    return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+
+  const invoice = db.prepare(`SELECT invoice_number, created_at, void, void_reason FROM invoices WHERE order_id = ?`).get(
+    orderId
+  ) as { invoice_number: string; created_at: string; void: number; void_reason: string | null } | undefined;
+  if (!invoice) {
+    return res
+      .status(400)
+      .json({ error: `Order ${req.params.orderId} has not been invoiced yet — POST /api/orders/${req.params.orderId}/invoice first` });
+  }
+
+  const items = db
+    .prepare(`SELECT description, quantity, price_cents FROM order_items WHERE order_id = ?`)
+    .all(orderId) as { description: string; quantity: number; price_cents: number }[];
+
+  renderInvoicePdf(res, {
+    invoiceNumber: invoice.invoice_number,
+    issuedDate: invoice.created_at,
+    void: !!invoice.void,
+    voidReason: invoice.void_reason,
+    order: {
+      status: order.status,
+      customerName: order.customer_name,
+      customerAddress: order.customer_address,
+      customerPhone: order.customer_phone,
+      email: order.email,
+      paymentMethod: order.payment_method,
+      subtotalCents: order.subtotal_cents,
+      discountCents: order.discount_cents,
+      discountSource: order.discount_source,
+      deliveryFeeCents: order.delivery_fee_cents,
+      totalCents: order.total_cents,
+      notes: order.notes,
+      quoteNumber: order.quote_number,
+      deliveredAt: order.delivered_at,
+      paidAt: order.paid_at,
+      paymentReference: order.payment_reference,
+    },
+    items,
+  });
+});
+
+// Records payment on an order that wasn't paid at creation time -- the
+// normal path for anything converted from a quote, where payment often
+// arrives days or weeks after the invoice goes out.
+app.post('/api/orders/:orderId/mark-paid', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const orderId = Number(req.params.orderId);
+  const paymentMethod = req.body?.paymentMethod as string | undefined;
+  if (!paymentMethod || !['bank_transfer', 'cash', 'paypal', 'card'].includes(paymentMethod)) {
+    return res.status(400).json({ error: 'paymentMethod must be bank_transfer, cash, paypal, or card' });
+  }
+
+  const order = db
+    .prepare(`SELECT id, status FROM orders WHERE id = ? AND organization_id = ?`)
+    .get(orderId, organizationId) as { id: number; status: string } | undefined;
+  if (!order) {
+    return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+  if (order.status === 'paid') {
+    return res.status(400).json({ error: 'Order is already marked paid' });
+  }
+
+  const paymentReference = typeof req.body?.paymentReference === 'string' ? req.body.paymentReference : null;
+  db.prepare(
+    `UPDATE orders SET status = 'paid', payment_method = ?, paid_at = datetime('now'),
+       payment_reference = COALESCE(?, payment_reference) WHERE id = ?`
+  ).run(paymentMethod, paymentReference, orderId);
+
+  res.json({ orderId, status: 'paid' });
+});
+
+// Marks an order delivered and, for a quote-derived order whose stock was
+// deliberately left untouched until now, decrements it at this point
+// instead (decrementStockForOrderOnce no-ops if it already ran at payment
+// time, so this is safe to call on any order regardless of origin).
+app.post('/api/orders/:orderId/delivered', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const orderId = Number(req.params.orderId);
+  const order = db
+    .prepare(`SELECT id, delivered_at FROM orders WHERE id = ? AND organization_id = ?`)
+    .get(orderId, organizationId) as { id: number; delivered_at: string | null } | undefined;
+  if (!order) {
+    return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+  if (order.delivered_at) {
+    return res.status(400).json({ error: 'Order is already marked delivered' });
+  }
+
+  db.prepare(`UPDATE orders SET delivered_at = datetime('now') WHERE id = ?`).run(orderId);
+  decrementStockForOrderOnce(orderId);
+
+  res.json({ orderId, delivered: true });
+});
+
+// Voids an invoice (rule 3: it keeps its number and is marked VOID,
+// never reissued or reused).
+app.post('/api/invoices/:invoiceNumber/void', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : null;
+  if (!reason) {
+    return res.status(400).json({ error: 'reason is required to void an invoice' });
+  }
+
+  const invoice = db
+    .prepare(`SELECT id FROM invoices WHERE organization_id = ? AND invoice_number = ?`)
+    .get(organizationId, req.params.invoiceNumber) as { id: number } | undefined;
+  if (!invoice) {
+    return res.status(404).json({ error: `No invoice ${req.params.invoiceNumber}` });
+  }
+
+  db.prepare(`UPDATE invoices SET void = 1, void_reason = ? WHERE id = ?`).run(reason, invoice.id);
+  res.json({ invoiceNumber: req.params.invoiceNumber, void: true });
+});
+
+app.get('/api/invoices', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+  const rows = db.prepare(`SELECT * FROM invoices WHERE organization_id = ? ORDER BY created_at DESC`).all(organizationId);
+  res.json(rows);
 });
 
 app.listen(PORT, () => {

@@ -280,6 +280,112 @@ if (!columnExists('orders', 'notes')) {
   db.exec(`ALTER TABLE orders ADD COLUMN notes TEXT`);
 }
 
+// --- Phase C columns on the pre-existing `orders` table ---
+// All nullable, so a plain ALTER TABLE ADD COLUMN is safe with no backfill
+// needed -- every pre-existing order simply has these unset.
+if (!columnExists('orders', 'customer_name')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN customer_name TEXT`);
+}
+if (!columnExists('orders', 'customer_address')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN customer_address TEXT`);
+}
+if (!columnExists('orders', 'customer_phone')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN customer_phone TEXT`);
+}
+if (!columnExists('orders', 'quote_number')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN quote_number TEXT`);
+}
+if (!columnExists('orders', 'delivered_at')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN delivered_at TEXT`);
+}
+if (!columnExists('orders', 'paid_at')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN paid_at TEXT`);
+}
+if (!columnExists('orders', 'payment_reference')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN payment_reference TEXT`);
+}
+// Guards against decrementing stock twice for the same order: set the first
+// (and only) time decrementStockForOrder actually runs for it, whether at
+// Stripe-webhook payment, at manual-order creation, or at the delivered-at
+// step for an order that came from a quote (where stock is deliberately
+// NOT touched until goods actually ship -- see "Invoices and fulfilment
+// (Phase C)" in server.ts).
+if (!columnExists('orders', 'stock_decremented_at')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN stock_decremented_at TEXT`);
+}
+
+// --- One-time rebuild for order_items: variant_id was NOT NULL (every item
+// had to be a real catalog variant). Phase C's quote-to-order conversion
+// needs to carry over a quote's freeform (non-catalog) lines too, so
+// variant_id must become nullable, and a `description` column is added so
+// every line (catalog or freeform) has a human-readable label frozen at
+// order time rather than depending on a join that could change later.
+// SQLite can't relax a NOT NULL constraint with ALTER TABLE, so this does
+// the standard rebuild: new table under a temp name, copy existing rows
+// across (synthesizing description from today's variant+product name),
+// drop the old table, rename. Only runs once, guarded by the presence of
+// the `description` column.
+if (!columnExists('order_items', 'description')) {
+  db.exec(`
+    CREATE TABLE order_items_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      variant_id INTEGER REFERENCES variants(id),
+      description TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      price_cents INTEGER NOT NULL
+    );
+
+    INSERT INTO order_items_new (id, order_id, variant_id, description, quantity, price_cents)
+    SELECT oi.id, oi.order_id, oi.variant_id,
+           COALESCE(p.name || ' — ' || v.name, 'Item ' || oi.variant_id),
+           oi.quantity, oi.price_cents
+    FROM order_items oi
+    LEFT JOIN variants v ON v.id = oi.variant_id
+    LEFT JOIN products p ON p.id = v.product_id;
+
+    DROP TABLE order_items;
+    ALTER TABLE order_items_new RENAME TO order_items;
+  `);
+}
+
+// Invoices, numbered PA-YYYY-NNNN per finance/invoice-numbering-system.md
+// rule 1 ("one master invoice sequence for the entity, regardless of
+// platform... every invoice from any platform takes the next number").
+// One invoice per order (UNIQUE(order_id)) -- an order is only ever
+// invoiced once; a correction is a void (rule 3: voided invoices keep
+// their number, never reissued), not a second invoice row.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER NOT NULL REFERENCES organizations(id),
+    invoice_number TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    sequence INTEGER NOT NULL,
+    order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id),
+    void INTEGER NOT NULL DEFAULT 0,
+    void_reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (organization_id, invoice_number)
+  );
+
+  -- Tracks the last PA-YYYY-NNNN sequence number actually used, per
+  -- organization and year. MUST be seeded (see seedInvoiceSequence below)
+  -- with whatever real invoice number is already in use in
+  -- finance/invoice-numbering-system.md's register before this app issues
+  -- its first invoice -- otherwise it would start again from 0001 and
+  -- collide with a number already issued by hand. getNextInvoiceSequence
+  -- deliberately refuses to allocate a number for a year that has no row
+  -- here yet, rather than defaulting to 0, so this can't be forgotten
+  -- silently.
+  CREATE TABLE IF NOT EXISTS invoice_sequence_state (
+    organization_id INTEGER NOT NULL REFERENCES organizations(id),
+    year INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (organization_id, year)
+  );
+`);
+
 export type DiscountCode = {
   id: number;
   code: string;
@@ -334,4 +440,53 @@ export function splitQuoteNumber(input: string): { base: string; revision: numbe
   const match = input.match(/^(.*)-R(\d+)$/);
   if (match) return { base: match[1], revision: Number(match[2]) };
   return { base: input, revision: 0 };
+}
+
+export function formatInvoiceNumber(year: number, sequence: number): string {
+  return `PA-${year}-${String(sequence).padStart(4, '0')}`;
+}
+
+// Allocates the next PA invoice sequence number for a year. Deliberately
+// throws rather than defaulting to 0+1 for a year that hasn't been seeded
+// yet (see invoice_sequence_state's comment in the schema above) -- this
+// app's own numbers must continue on from whatever's already in
+// finance/invoice-numbering-system.md's register, never restart from 0001
+// underneath it.
+export function getNextInvoiceSequence(organizationId: number, year: number): number {
+  const row = db
+    .prepare(`SELECT last_sequence FROM invoice_sequence_state WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { last_sequence: number } | undefined;
+  if (!row) {
+    throw new Error(
+      `Invoice sequence for ${year} has not been seeded yet. Call POST /api/invoices/seed-sequence first ` +
+        `with the last PA invoice number already issued for ${year} (see finance/invoice-numbering-system.md).`
+    );
+  }
+  db.prepare(`UPDATE invoice_sequence_state SET last_sequence = last_sequence + 1 WHERE organization_id = ? AND year = ?`)
+    .run(organizationId, year);
+  return row.last_sequence + 1;
+}
+
+// Sets (or raises) the last-used sequence for a year. Refuses to move it
+// backward -- once this app has issued PA-YYYY-0012, seeding a lower number
+// would make its next allocation collide with one already given out.
+export function seedInvoiceSequence(
+  organizationId: number,
+  year: number,
+  lastIssuedSequence: number
+): { ok: true; lastSequence: number } | { error: string } {
+  const row = db
+    .prepare(`SELECT last_sequence FROM invoice_sequence_state WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { last_sequence: number } | undefined;
+  if (row && lastIssuedSequence < row.last_sequence) {
+    return {
+      error: `Refusing to lower the ${year} sequence from ${row.last_sequence} to ${lastIssuedSequence} -- ` +
+        `this app may already have issued a number past that point.`,
+    };
+  }
+  db.prepare(
+    `INSERT INTO invoice_sequence_state (organization_id, year, last_sequence) VALUES (?, ?, ?)
+     ON CONFLICT(organization_id, year) DO UPDATE SET last_sequence = excluded.last_sequence`
+  ).run(organizationId, year, lastIssuedSequence);
+  return { ok: true, lastSequence: lastIssuedSequence };
 }
