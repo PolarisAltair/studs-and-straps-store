@@ -69,4 +69,16 @@ for (const product of catalogue) {
   seedProduct(product);
 }
 
+// One-time cleanup: the very first placeholder product used to test
+// checkout end to end before the real catalogue existed. Deactivate
+// rather than delete it, so it still resolves correctly for any order
+// placed against it during early testing.
+const deactivatePlaceholder = db.prepare(
+  `UPDATE products SET active = 0 WHERE organization_id = ? AND slug = 'taurus-tape-roll'`
+);
+const { changes } = deactivatePlaceholder.run(organizationId);
+if (changes > 0) {
+  console.log('Deactivated the old taurus-tape-roll placeholder product.');
+}
+
 console.log(`Seeded ${catalogue.length} products from catalogue.json.`);
