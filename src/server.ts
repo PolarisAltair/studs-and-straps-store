@@ -49,21 +49,36 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
       `UPDATE orders SET status = 'paid', email = COALESCE(?, email) WHERE stripe_session_id = ?`
     ).run(session.customer_details?.email ?? null, session.id);
 
-    // Phase 2: this is a placeholder stock decrement. The real stock system
-    // (sealed boxes vs. loose units, movement types) already runs outside
-    // Shopify today — see the Architecture doc for how order events should
-    // feed into it instead of this table.
+    // Decrement real stock. Most variants share a stock_pools row with every
+    // other pack size of the same physical base variant (a box of 6 and a
+    // single roll of the same colour/size draw from the same on_hand rolls)
+    // — for those, decrement the pool by quantity * pack_size, not the
+    // variant's own `stock` column. A variant with no pool (made-to-order
+    // items like the custom logo-print tape) falls back to its own `stock`
+    // column, same as before.
     const items = db
       .prepare(
-        `SELECT oi.variant_id, oi.quantity FROM order_items oi
+        `SELECT oi.variant_id, oi.quantity, v.pool_id, v.pack_size
+         FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
+         JOIN variants v ON v.id = oi.variant_id
          WHERE o.stripe_session_id = ?`
       )
-      .all(session.id) as { variant_id: number; quantity: number }[];
+      .all(session.id) as {
+      variant_id: number;
+      quantity: number;
+      pool_id: number | null;
+      pack_size: number;
+    }[];
 
+    const decrementPool = db.prepare(`UPDATE stock_pools SET on_hand = MAX(0, on_hand - ?) WHERE id = ?`);
     const decrementStock = db.prepare(`UPDATE variants SET stock = MAX(0, stock - ?) WHERE id = ?`);
     for (const item of items) {
-      decrementStock.run(item.quantity, item.variant_id);
+      if (item.pool_id != null) {
+        decrementPool.run(item.quantity * item.pack_size, item.pool_id);
+      } else {
+        decrementStock.run(item.quantity, item.variant_id);
+      }
     }
   }
 
@@ -84,7 +99,16 @@ app.get('/api/products', (_req, res) => {
     image_url: string | null;
   }[];
 
-  const variantStmt = db.prepare(`SELECT id, name, price_cents, stock FROM variants WHERE product_id = ?`);
+  // A variant with a stock pool shares its on_hand count with every other
+  // pack size of the same physical base variant, so its real availability is
+  // floor(on_hand / pack_size), not its own `stock` column (see db.ts). A
+  // variant with no pool (made to order) falls back to that column as-is.
+  const variantStmt = db.prepare(
+    `SELECT v.id, v.name, v.price_cents,
+       CASE WHEN v.pool_id IS NOT NULL THEN sp.on_hand / v.pack_size ELSE v.stock END AS stock
+     FROM variants v LEFT JOIN stock_pools sp ON sp.id = v.pool_id
+     WHERE v.product_id = ?`
+  );
 
   const withVariants = products.map((product) => ({
     ...product,
@@ -100,9 +124,15 @@ app.post('/api/checkout', async (req, res) => {
     return res.status(400).json({ error: 'Cart is empty' });
   }
 
+  // Same shared-pool availability computation as /api/products — see the
+  // comment there. `available` is what actually gates checkout; a variant's
+  // own `stock` column is only consulted as a fallback for unpooled items.
   const variantStmt = db.prepare(
-    `SELECT v.id, v.name, v.price_cents, v.stock, p.name as product_name
-     FROM variants v JOIN products p ON p.id = v.product_id
+    `SELECT v.id, v.name, v.price_cents, p.name as product_name,
+       CASE WHEN v.pool_id IS NOT NULL THEN sp.on_hand / v.pack_size ELSE v.stock END AS available
+     FROM variants v
+     JOIN products p ON p.id = v.product_id
+     LEFT JOIN stock_pools sp ON sp.id = v.pool_id
      WHERE v.id = ? AND p.organization_id = ?`
   );
 
@@ -120,13 +150,18 @@ app.post('/api/checkout', async (req, res) => {
 
   for (const item of items) {
     const variant = variantStmt.get(item.variantId, organizationId) as
-      | { id: number; name: string; price_cents: number; stock: number; product_name: string }
+      | { id: number; name: string; price_cents: number; product_name: string; available: number }
       | undefined;
     if (!variant) {
       return res.status(400).json({ error: `Unknown item ${item.variantId}` });
     }
     if (!Number.isInteger(item.quantity) || item.quantity < 1) {
       return res.status(400).json({ error: 'Quantity must be at least 1' });
+    }
+    if (item.quantity > variant.available) {
+      return res.status(400).json({
+        error: `Only ${variant.available} of ${variant.product_name} — ${variant.name} left in stock`,
+      });
     }
     total += variant.price_cents * item.quantity;
     lineItems.push({

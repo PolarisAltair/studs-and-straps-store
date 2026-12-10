@@ -50,13 +50,15 @@ To refresh the catalogue later (new products, price changes), regenerate `src/ca
 
 ### Stock levels
 
-`npm run update-stock` loads real on-hand counts from `src/stock-levels.json`, matched onto the catalogue by product + variant name, and updates **only** the `stock` column (never price, name, description or image). It's safe to re-run any time.
+Real stock is held per physical base variant (e.g. "Black / 5cm x 4.5m"), shared across every pack size it's sold as — a single roll, a box of 6, a box of 24. Selling any of them draws from the same on_hand rolls, and a `stock_pools` table (see `src/db.ts`) models that directly: one row per base variant with an `on_hand` count, and each `variants` row that sells from it carries a `pool_id` and a `pack_size` (how many physical units that pack consumes). A pooled variant's real availability is always computed as `floor(on_hand / pack_size)` — in `/api/products`, at checkout, and nowhere cached — so it can never drift out of sync with the pool.
 
-`src/stock-levels.json` is built from the live "Studs & Straps Stock" sheet (the one with the sealed-boxes/shelf-count tracker), which counts one physical on-hand quantity per base variant (colour/size) — shared across every pack size sold from it, since selling a box and selling a single roll both draw from the same pile of rolls. This store's schema doesn't model that shared pool yet: every sellable pack (Single Roll, Box of 6, Box of 24, ...) has its own independent `stock` column. So each SKU's number here is `floor(on_hand / pack size)` — "how many of this exact pack could be sold right now, treating every pack size independently."
+`npm run update-stock` loads `src/stock-pools.json` (built from the live "Studs & Straps Stock" sheet — the one with the sealed-boxes/shelf-count tracker) and upserts each pool's `on_hand`, linking every matching variant to it. It only ever touches `stock_pools.on_hand` and `variants.pool_id`/`pack_size` — never price, name, description or image — and is safe to re-run any time the stock sheet changes.
 
-That's an honest snapshot, but **it doesn't prevent overselling once real orders start flowing**: selling a Box of 6 won't decrement the Single Roll count, even though they're the same physical rolls. This is a real limitation worth fixing before go-live — it's the same shared-pool problem the Phase 2 stock-system integration needs to solve properly (decrementing the one true on-hand count regardless of which pack size sold, and keeping every pack size for that variant in sync). Treat `update-stock` as a snapshot tool for now, not the final stock model.
+Checkout (`POST /api/checkout`) now rejects a request for more than a variant's real availability *before* creating a Stripe session, and the `checkout.session.completed` webhook decrements the shared pool (by quantity × pack size) rather than an independent per-SKU counter — so selling a box of 6 correctly reduces what's left to sell as single rolls or boxes of 24 of the same colour/size, closing the overselling gap flagged when stock levels were first loaded in.
 
-Products with no matching stock-sheet entry (currently just the custom logo-print tape, which is made to order rather than held in stock) keep their placeholder stock untouched.
+A product/variant with no pool (currently just the custom logo-print tape, which is made to order rather than held in stock) falls back to its own `stock` column, unaffected by any of this.
+
+One known limitation: stock is checked at the moment a checkout session is created, not reserved for the few minutes the customer is on the Stripe payment page. Two near-simultaneous checkouts for the last unit of something could both pass that check before either completes payment — a real but narrow race, and not something this pass tries to close (a proper reservation/hold system is further Phase 2 work, not a one-line fix).
 
 ## Deploying (shares the Sport101 server)
 

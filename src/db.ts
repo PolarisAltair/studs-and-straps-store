@@ -44,7 +44,27 @@ CREATE TABLE IF NOT EXISTS variants (
   product_id INTEGER NOT NULL REFERENCES products(id),
   name TEXT NOT NULL,
   price_cents INTEGER NOT NULL,
-  stock INTEGER NOT NULL DEFAULT 0
+  -- Stock fallback for a variant with no shared pool (e.g. made-to-order
+  -- items like the custom logo-print tape). Ignored for any variant that
+  -- has a pool_id — see stock_pools below.
+  stock INTEGER NOT NULL DEFAULT 0,
+  pool_id INTEGER REFERENCES stock_pools(id),
+  pack_size INTEGER NOT NULL DEFAULT 1
+);
+
+-- Real stock is held per physical base variant (e.g. "Black / 5cm x 4.5m"),
+-- shared across every pack size it's sold as (single roll, box of 6, box of
+-- 24, ...) -- selling any of them draws from the same on_hand rolls. A
+-- variant with pool_id set has its available stock computed as
+-- floor(on_hand / pack_size), not read from its own stock column; see
+-- server.ts for exactly where that's computed and decremented.
+CREATE TABLE IF NOT EXISTS stock_pools (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  label TEXT NOT NULL,
+  on_hand INTEGER NOT NULL DEFAULT 0,
+  unit TEXT NOT NULL DEFAULT 'each',
+  UNIQUE (product_id, label)
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -69,6 +89,17 @@ CREATE TABLE IF NOT EXISTS order_items (
 export function getOrCreateOrganization(slug: string, name: string): number {
   db.prepare(`INSERT OR IGNORE INTO organizations (slug, name) VALUES (?, ?)`).run(slug, name);
   const row = db.prepare(`SELECT id FROM organizations WHERE slug = ?`).get(slug) as { id: number };
+  return row.id;
+}
+
+export function getOrCreateStockPool(productId: number, label: string, unit: string): number {
+  db.prepare(
+    `INSERT INTO stock_pools (product_id, label, unit) VALUES (?, ?, ?)
+     ON CONFLICT(product_id, label) DO UPDATE SET unit = excluded.unit`
+  ).run(productId, label, unit);
+  const row = db
+    .prepare(`SELECT id FROM stock_pools WHERE product_id = ? AND label = ?`)
+    .get(productId, label) as { id: number };
   return row.id;
 }
 
@@ -103,3 +134,15 @@ function migrateOrganizationColumn(table: string) {
 
 migrateOrganizationColumn('products');
 migrateOrganizationColumn('orders');
+
+// --- One-time migration for databases created before stock_pools existed ---
+// Same idea as above: `variants` already exists on the live database without
+// `pool_id`/`pack_size`, so back them on. Both are safe as plain ALTER TABLE
+// ADD COLUMNs here (pool_id has no DEFAULT, so it's not subject to the
+// REFERENCES + non-null DEFAULT restriction noted above).
+if (!columnExists('variants', 'pool_id')) {
+  db.exec(`ALTER TABLE variants ADD COLUMN pool_id INTEGER REFERENCES stock_pools(id)`);
+}
+if (!columnExists('variants', 'pack_size')) {
+  db.exec(`ALTER TABLE variants ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 1`);
+}
