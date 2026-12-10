@@ -1,0 +1,39 @@
+{
+  "_comment": "Phase D tag-based product curation. { [productSlug]: { [variantName]: channelTag[] } }. Run `npm run update-channels` after editing to apply. Channels: pitch_side_in_stock (pitch-side page, section 1 -- 'take it today'), medics_order_form (medics WhatsApp order form, full boxes only). pitch_side_order_in (pitch-side page, section 2 -- 'order in') is NOT tagged here: it's computed at request time as every active product except Custom Logo Print, minus whatever's tagged pitch_side_in_stock -- see server.ts. A variant can carry more than one tag (e.g. the bum bag is on both the pitch-side in-stock list and the medics form). Source: sales/order-forms.md and finance/invoice-numbering-system.md rules 19-20, as of 16 Nov 2026.",
+
+  "taurus-tear-eab": {
+    "Black / 7.5cm x 6.9m / Single Roll": ["pitch_side_in_stock"],
+    "White / 2.5cm x 6.9m / Single Roll": ["pitch_side_in_stock"],
+    "White / 2.5cm x 6.9m / Box of 48 (Save 10%)": ["medics_order_form"]
+  },
+  "taurus-tan": {
+    "5cm x 13.7m / Single Roll": ["pitch_side_in_stock"],
+    "5cm x 13.7m / Box of 24 (Save 10%)": ["medics_order_form"],
+    "3.8cm x 13.7m / Single Roll": ["pitch_side_in_stock"],
+    "2.5cm x 13.7m / Single Roll": ["pitch_side_in_stock"],
+    "2.5cm x 13.7m / Box of 48 (Save 10%)": ["medics_order_form"]
+  },
+  "cohesive-bandage": {
+    "Black / 5cm x 4.5m / Single Roll": ["pitch_side_in_stock"],
+    "Black / 5cm x 4.5m / Box of 24 (Save 10%)": ["medics_order_form"],
+    "Black / 7.5cm x 4.5m / Single Roll": ["pitch_side_in_stock"],
+    "Black / 7.5cm x 4.5m / Box of 16 (Save 10%)": ["medics_order_form"]
+  },
+  "eab-feather-edge": {
+    "7.5cm x 4.5m / Single Roll": ["pitch_side_in_stock"],
+    "7.5cm x 4.5m / Box of 16 (Save 10%)": ["medics_order_form"]
+  },
+  "fixation-tape": {
+    "10cm x 10m / Single Roll": ["pitch_side_in_stock"],
+    "10cm x 10m / Box of 12 (Save 10%)": ["medics_order_form"]
+  },
+  "taurus-tough-cut-scissors": {
+    "Standard": ["pitch_side_in_stock"]
+  },
+  "bum-bag": {
+    "Standard": ["pitch_side_in_stock", "medics_order_form"]
+  },
+  "pitchside-physio-bag": {
+    "Bag Only": ["pitch_side_in_stock"]
+  }
+}

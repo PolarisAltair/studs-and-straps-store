@@ -207,6 +207,63 @@ function requireAdminKey(req: express.Request, res: express.Response): boolean {
   return true;
 }
 
+// --- Pitch-side / medics order-form channels (Phase D) ---------------------
+//
+// Tag-based, auto-updating product curation -- see src/channels.json and
+// update-channels.ts, which set variants.channels. "pitch_side_order_in" is
+// deliberately not a stored tag: sales/order-forms.md describes it as
+// "every other active Taurus product" (minus Custom Logo Print, which is
+// made to order), so it's computed here as the complement of
+// pitch_side_in_stock rather than hand-maintained -- a line newly dropped
+// from the in-stock tag falls straight into "order in" with nothing to edit.
+const CHANNELS = ['pitch_side_in_stock', 'pitch_side_order_in', 'medics_order_form'] as const;
+type Channel = (typeof CHANNELS)[number];
+function isChannel(value: unknown): value is Channel {
+  return typeof value === 'string' && (CHANNELS as readonly string[]).includes(value);
+}
+
+const CUSTOM_LOGO_PRINT_SLUG = 'taurus-tear-eab-custom-logo-print';
+
+function hasTag(channels: string | null, tag: string): boolean {
+  return (channels || '').split(',').includes(tag);
+}
+
+// Re-checked server-side at checkout time, not just when the page first
+// listed products -- the same integrity rule already applied to stock (a
+// client can't buy more than loadAndValidateItems says is available), now
+// extended to "is this item even meant to be sold through this form".
+const variantChannelStmt = db.prepare(
+  `SELECT v.channels, p.slug FROM variants v JOIN products p ON p.id = v.product_id WHERE v.id = ? AND p.organization_id = ?`
+);
+function variantAllowedForChannel(variantId: number, channel: Channel): boolean {
+  const row = variantChannelStmt.get(variantId, organizationId) as { channels: string | null; slug: string } | undefined;
+  if (!row) return false;
+  if (channel === 'pitch_side_order_in') {
+    return row.slug !== CUSTOM_LOGO_PRINT_SLUG && !hasTag(row.channels, 'pitch_side_in_stock');
+  }
+  return hasTag(row.channels, channel);
+}
+
+// 10% of the goods subtotal, rounded to the nearest AED -- finance/invoice-
+// numbering-system.md rule 19. Computed here from the already-validated
+// subtotal, never trusted from the client, same reasoning as every other
+// money figure in loadAndValidateItems/resolveDiscount.
+function computeServiceChargeCents(subtotalCents: number): number {
+  return Math.round(subtotalCents * 0.1 / 100) * 100;
+}
+
+// Matches the real order-note conventions in sales/order-forms.md exactly
+// (including always saying "fee paid" on the two delivered-to-you channels
+// even though MEDICSDELIVERY nets the customer to AED 0 -- that's the
+// historical phrasing being replicated, not a bug).
+function buildChannelNotes(channel: Channel | undefined, customerName: string | null, email: string | null): string | null {
+  const who = customerName || email || 'walk-up customer';
+  if (channel === 'pitch_side_in_stock') return `Pitch-side sale · ${who}`;
+  if (channel === 'pitch_side_order_in') return `Pitch-side order · ITEMS TO ORDER · ${who} · DELIVERY (AED 25 fee paid)`;
+  if (channel === 'medics_order_form') return `Medics order · ${who} · DELIVERY (AED 25 fee paid)`;
+  return null;
+}
+
 // --- Quotes (Phase B) ------------------------------------------------------
 //
 // A quote's items can name a real catalog variant (its current price/name
@@ -471,7 +528,18 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
-app.get('/api/products', (_req, res) => {
+// Optional ?channel= filters to one of the curated pitch-side/medics lists
+// (see the "Pitch-side / medics order-form channels" comment above) instead
+// of the full catalog -- what public/pitch-side.html and
+// public/medics-order.html actually fetch. No channel (the main
+// public/index.html cart) keeps today's full, unfiltered behaviour exactly.
+app.get('/api/products', (req, res) => {
+  const channelInput = req.query.channel;
+  if (channelInput !== undefined && !isChannel(channelInput)) {
+    return res.status(400).json({ error: `Unknown channel "${channelInput}"` });
+  }
+  const channel = channelInput as Channel | undefined;
+
   const products = db
     .prepare(`SELECT id, slug, name, description, image_url FROM products WHERE organization_id = ? AND active = 1`)
     .all(organizationId) as {
@@ -483,16 +551,35 @@ app.get('/api/products', (_req, res) => {
   }[];
 
   const productVariantStmt = db.prepare(
-    `SELECT v.id, v.name, v.price_cents,
+    `SELECT v.id, v.name, v.price_cents, v.channels,
        CASE WHEN v.pool_id IS NOT NULL THEN sp.on_hand / v.pack_size ELSE v.stock END AS stock
      FROM variants v LEFT JOIN stock_pools sp ON sp.id = v.pool_id
      WHERE v.product_id = ?`
   );
 
-  const withVariants = products.map((product) => ({
-    ...product,
-    variants: productVariantStmt.all(product.id),
-  }));
+  const withVariants = products
+    .map((product) => {
+      let variants = productVariantStmt.all(product.id) as {
+        id: number;
+        name: string;
+        price_cents: number;
+        channels: string | null;
+        stock: number;
+      }[];
+
+      if (channel === 'pitch_side_order_in') {
+        if (product.slug === CUSTOM_LOGO_PRINT_SLUG) return null;
+        variants = variants.filter((v) => !hasTag(v.channels, 'pitch_side_in_stock'));
+      } else if (channel) {
+        variants = variants.filter((v) => hasTag(v.channels, channel));
+      }
+
+      return {
+        ...product,
+        variants: variants.map(({ channels: _channels, ...v }) => v),
+      };
+    })
+    .filter((p): p is NonNullable<typeof p> => p !== null && (!channel || p.variants.length > 0));
 
   res.json(withVariants);
 });
@@ -504,16 +591,42 @@ app.post('/api/checkout', async (req, res) => {
   }
   const { lines, subtotalCents } = validated;
 
-  const discount = resolveDiscount(
-    subtotalCents,
-    Number(req.body?.deliveryFeeCents) || 0,
-    req.body?.discountCode
-  );
+  const channelInput = req.body?.channel;
+  if (channelInput !== undefined && channelInput !== null && !isChannel(channelInput)) {
+    return res.status(400).json({ error: `Unknown channel "${channelInput}"` });
+  }
+  const channel = (channelInput as Channel | undefined) || undefined;
+
+  if (channel) {
+    for (const line of lines) {
+      if (!variantAllowedForChannel(line.variantId, channel)) {
+        return res.status(400).json({ error: `${line.productName} — ${line.name} is not available on this order form` });
+      }
+    }
+  }
+
+  // The two "delivered to you" channels always carry the fixed AED 25
+  // delivery fee, waived via MEDICSDELIVERY so the customer pays AED 0 —
+  // sales/order-forms.md. Forced here server-side rather than trusted from
+  // the client, same reasoning as the service charge below.
+  let requestedDeliveryFeeCents = Number(req.body?.deliveryFeeCents) || 0;
+  let discountCodeInput: string | undefined = req.body?.discountCode;
+  if (channel === 'pitch_side_order_in' || channel === 'medics_order_form') {
+    requestedDeliveryFeeCents = 2500;
+    discountCodeInput = 'MEDICSDELIVERY';
+  }
+
+  const discount = resolveDiscount(subtotalCents, requestedDeliveryFeeCents, discountCodeInput);
   if ('error' in discount) {
     return res.status(400).json({ error: discount.error });
   }
 
-  const totalCents = Math.max(0, subtotalCents - discount.discountCents + discount.deliveryFeeCents);
+  const serviceChargeCents = channel === 'pitch_side_in_stock' ? computeServiceChargeCents(subtotalCents) : 0;
+
+  const totalCents = Math.max(
+    0,
+    subtotalCents - discount.discountCents + discount.deliveryFeeCents + serviceChargeCents
+  );
 
   type StripeLineItem = {
     price_data: { currency: string; unit_amount: number; product_data: { name: string } };
@@ -527,6 +640,12 @@ app.post('/api/checkout', async (req, res) => {
     },
     quantity: line.quantity,
   }));
+  if (serviceChargeCents > 0) {
+    stripeLineItems.push({
+      price_data: { currency: 'aed', unit_amount: serviceChargeCents, product_data: { name: 'Pitch-side service charge' } },
+      quantity: 1,
+    });
+  }
   if (discount.deliveryFeeCents > 0) {
     stripeLineItems.push({
       price_data: { currency: 'aed', unit_amount: discount.deliveryFeeCents, product_data: { name: 'Delivery' } },
@@ -534,55 +653,83 @@ app.post('/api/checkout', async (req, res) => {
     });
   }
 
-  // Stripe Checkout line items can't have a negative amount, so a discount
-  // is applied as a one-off coupon rather than adjusting line prices — this
-  // keeps what Stripe actually charges in exact sync with totalCents.
-  let discounts: { coupon: string }[] | undefined;
-  if (discount.discountCents > 0) {
-    const coupon = await stripe.coupons.create({
-      amount_off: discount.discountCents,
-      currency: 'aed',
-      duration: 'once',
-      name: discount.discountCode ?? 'Discount',
+  const email = typeof req.body?.email === 'string' && req.body.email ? req.body.email : null;
+  const customerName = typeof req.body?.customerName === 'string' && req.body.customerName ? req.body.customerName : null;
+  const customerAddress =
+    typeof req.body?.customerAddress === 'string' && req.body.customerAddress ? req.body.customerAddress : null;
+  const customerPhone =
+    typeof req.body?.customerPhone === 'string' && req.body.customerPhone ? req.body.customerPhone : null;
+  const notes = buildChannelNotes(channel, customerName, email);
+
+  // Everything above only ever reads/validates; nothing is written or
+  // charged yet. From here on we're talking to Stripe, which can fail for
+  // reasons that have nothing to do with the request (network blip, Stripe
+  // outage) — caught so one failed checkout returns a clean 500 instead of
+  // an unhandled rejection that takes the whole server down for every page
+  // (the main store and both new order-form pages share this one route).
+  try {
+    // Stripe Checkout line items can't have a negative amount, so a discount
+    // is applied as a one-off coupon rather than adjusting line prices —
+    // this keeps what Stripe actually charges in exact sync with totalCents.
+    let discounts: { coupon: string }[] | undefined;
+    if (discount.discountCents > 0) {
+      const coupon = await stripe.coupons.create({
+        amount_off: discount.discountCents,
+        currency: 'aed',
+        duration: 'once',
+        name: discount.discountCode ?? 'Discount',
+      });
+      discounts = [{ coupon: coupon.id }];
+    }
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      line_items: stripeLineItems,
+      discounts,
+      customer_email: email || undefined,
+      success_url: `${PROTOCOL}://${DOMAIN}/success.html?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${PROTOCOL}://${DOMAIN}/cancel.html`,
     });
-    discounts = [{ coupon: coupon.id }];
-  }
 
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    line_items: stripeLineItems,
-    discounts,
-    success_url: `${PROTOCOL}://${DOMAIN}/success.html?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${PROTOCOL}://${DOMAIN}/cancel.html`,
-  });
+    const { lastInsertRowid: orderId } = db
+      .prepare(
+        `INSERT INTO orders
+           (organization_id, stripe_session_id, status, email, payment_method,
+            subtotal_cents, discount_cents, discount_code, discount_source,
+            delivery_fee_cents, service_charge_cents, channel,
+            customer_name, customer_address, customer_phone, notes, total_cents)
+         VALUES (?, ?, 'pending', ?, 'card', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        organizationId,
+        session.id,
+        email,
+        subtotalCents,
+        discount.discountCents,
+        discount.discountCode,
+        discount.discountSource,
+        discount.deliveryFeeCents,
+        serviceChargeCents,
+        channel || null,
+        customerName,
+        customerAddress,
+        customerPhone,
+        notes,
+        totalCents
+      );
 
-  const { lastInsertRowid: orderId } = db
-    .prepare(
-      `INSERT INTO orders
-         (organization_id, stripe_session_id, status, payment_method,
-          subtotal_cents, discount_cents, discount_code, discount_source,
-          delivery_fee_cents, total_cents)
-       VALUES (?, ?, 'pending', 'card', ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      organizationId,
-      session.id,
-      subtotalCents,
-      discount.discountCents,
-      discount.discountCode,
-      discount.discountSource,
-      discount.deliveryFeeCents,
-      totalCents
+    const insertItem = db.prepare(
+      `INSERT INTO order_items (order_id, variant_id, description, quantity, price_cents) VALUES (?, ?, ?, ?, ?)`
     );
+    for (const line of lines) {
+      insertItem.run(orderId, line.variantId, `${line.productName} — ${line.name}`, line.quantity, line.priceCents);
+    }
 
-  const insertItem = db.prepare(
-    `INSERT INTO order_items (order_id, variant_id, description, quantity, price_cents) VALUES (?, ?, ?, ?, ?)`
-  );
-  for (const line of lines) {
-    insertItem.run(orderId, line.variantId, `${line.productName} — ${line.name}`, line.quantity, line.priceCents);
+    res.json({ url: session.url });
+  } catch (err) {
+    console.error('Checkout failed while talking to Stripe:', err);
+    res.status(502).json({ error: 'Could not start checkout — please try again in a moment.' });
   }
-
-  res.json({ url: session.url });
 });
 
 // Records a sale paid outside the cart checkout entirely — bank transfer,
@@ -971,6 +1118,7 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
         discount_code: string | null;
         discount_source: string | null;
         delivery_fee_cents: number;
+        service_charge_cents: number;
         total_cents: number;
         notes: string | null;
         quote_number: string | null;
@@ -1033,6 +1181,7 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
       discountSource: order.discount_source,
       discountLabel,
       deliveryFeeCents: order.delivery_fee_cents,
+      serviceChargeCents: order.service_charge_cents,
       totalCents: order.total_cents,
       notes: order.notes,
       quoteNumber: order.quote_number,

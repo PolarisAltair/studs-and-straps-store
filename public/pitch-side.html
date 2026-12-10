@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pitch-side — Studs &amp; Straps</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<header>
+  <h1>Studs &amp; Straps — Pitch-side</h1>
+  <p class="subtitle">Section 1: in stock, take it today. Section 2: order in, we'll deliver. These are paid and invoiced separately.</p>
+  <p class="subtitle"><a href="/" style="color:#CCFF00">Full store</a> &middot; <a href="/medics-order.html" style="color:#CCFF00">Medics order form</a></p>
+</header>
+<main style="display:block; padding: 24px;">
+
+  <section class="panel" id="customer-details">
+    <h2>Your details</h2>
+    <label>Name
+      <input id="cust-name" type="text" placeholder="Full name" />
+    </label>
+    <label>Email
+      <input id="cust-email" type="email" placeholder="name@example.com" />
+    </label>
+    <label>Phone
+      <input id="cust-phone" type="text" placeholder="+971…" />
+    </label>
+    <label>Delivery address <span style="color:#777">(only needed if you tick "needs delivery" or use section 2)</span>
+      <textarea id="cust-address" rows="2" placeholder="Street, area, emirate"></textarea>
+    </label>
+  </section>
+
+  <section class="order-section">
+    <h2>1. In stock — take it today</h2>
+    <p class="help">Collect pitch-side for free, or tick below for Standard delivery (AED 25). A 10% pitch-side service charge applies to this section.</p>
+    <div class="columns">
+      <div class="products" id="in-stock-products"><p>Loading products…</p></div>
+      <aside class="basket">
+        <h3>Basket 1</h3>
+        <ul id="in-stock-cart"></ul>
+        <div class="totals-line"><span>Subtotal</span><span id="in-stock-subtotal">AED 0.00</span></div>
+        <div class="totals-line" id="in-stock-service-row"><span>Pitch-side service charge (10%)</span><span id="in-stock-service-charge">AED 0.00</span></div>
+        <label class="delivery-toggle">
+          <input type="checkbox" id="in-stock-needs-delivery" />
+          I need this delivered (Standard, AED 25) — otherwise it's pitch-side collection, free
+        </label>
+        <div class="totals-line" id="in-stock-delivery-row" style="display:none"><span>Delivery</span><span id="in-stock-delivery">AED 0.00</span></div>
+        <div class="totals-line grand"><span>Total</span><span id="in-stock-total">AED 0.00</span></div>
+        <p class="error-text" id="in-stock-error"></p>
+        <button id="in-stock-checkout" disabled>Checkout this basket</button>
+      </aside>
+    </div>
+  </section>
+
+  <section class="order-section">
+    <h2>2. Order in — delivered to you</h2>
+    <p class="help">Everything else we stock from Taurus (made-to-order custom logo print isn't available here). We'll order it in and deliver — AED 25 delivery is included at no extra cost to you.</p>
+    <div class="columns">
+      <div class="products" id="order-in-products"><p>Loading products…</p></div>
+      <aside class="basket">
+        <h3>Basket 2</h3>
+        <ul id="order-in-cart"></ul>
+        <div class="totals-line"><span>Subtotal</span><span id="order-in-subtotal">AED 0.00</span></div>
+        <div class="totals-line"><span>Delivery</span><span>AED 0.00 (AED 25 fee included &amp; waived)</span></div>
+        <div class="totals-line grand"><span>Total</span><span id="order-in-total">AED 0.00</span></div>
+        <p class="error-text" id="order-in-error"></p>
+        <button id="order-in-checkout" disabled>Checkout this basket</button>
+      </aside>
+    </div>
+  </section>
+
+</main>
+<script src="/order-form.js"></script>
+<script src="/pitch-side.js"></script>
+</body>
+</html>

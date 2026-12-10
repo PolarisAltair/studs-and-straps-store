@@ -9,6 +9,7 @@
     "seed": "tsx src/seed.ts",
     "update-stock": "tsx src/update-stock.ts",
     "update-discounts": "tsx src/update-discounts.ts",
+    "update-channels": "tsx src/update-channels.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

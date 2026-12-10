@@ -8,4 +8,24 @@ main { display: flex; gap: 24px; padding: 24px; flex-wrap: wrap; }
 .product h3 { margin-top: 0; }
 button { background: #CCFF00; color: #1F1F21; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
 button:disabled { background: #555; color: #999; cursor: not-allowed; }
-select, input { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }
+select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }
+
+/* Phase D: pitch-side & medics order-form pages */
+.subtitle { color: #999; margin: 4px 0 0; }
+.panel { background: #2a2a2c; padding: 16px; border-radius: 8px; margin-bottom: 24px; }
+.panel h2 { margin-top: 0; }
+.panel label { display: block; margin-bottom: 10px; font-size: 14px; color: #ccc; }
+.panel input, .panel textarea { display: block; width: 100%; max-width: 420px; margin-top: 4px; box-sizing: border-box; }
+.order-section { background: #19191b; border: 1px solid #333; border-radius: 8px; padding: 20px; margin-bottom: 24px; }
+.order-section h2 { margin-top: 0; }
+.help { color: #999; font-size: 14px; margin-top: -8px; }
+.order-section .columns { display: flex; gap: 24px; flex-wrap: wrap; }
+.order-section .products { flex: 2; min-width: 280px; }
+.order-section .basket { flex: 1; min-width: 240px; background: #2a2a2c; padding: 16px; border-radius: 8px; height: fit-content; }
+.product.out-of-stock { opacity: 0.5; }
+.sold-out-tag { color: #ff6b6b; font-weight: 600; font-size: 12px; margin-left: 8px; }
+.delivery-toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #ccc; margin: 12px 0; }
+.delivery-toggle input { width: auto; }
+.totals-line { display: flex; justify-content: space-between; font-size: 14px; color: #ccc; margin: 4px 0; }
+.totals-line.grand { color: #fff; font-weight: 700; font-size: 16px; border-top: 1px solid #444; padding-top: 8px; margin-top: 8px; }
+.error-text { color: #ff6b6b; font-size: 13px; min-height: 18px; }

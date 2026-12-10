@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Medics order form — Studs &amp; Straps</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<header>
+  <h1>Studs &amp; Straps — Medics order form</h1>
+  <p class="subtitle">Full boxes only. Per-roll prices shown already include the 10% box discount. AED 25 delivery is included.</p>
+  <p class="subtitle"><a href="/" style="color:#CCFF00">Full store</a> &middot; <a href="/pitch-side.html" style="color:#CCFF00">Pitch-side sales</a></p>
+</header>
+<main style="display:block; padding: 24px;">
+
+  <section class="panel" id="customer-details">
+    <h2>Your details</h2>
+    <label>Name
+      <input id="cust-name" type="text" placeholder="Full name" />
+    </label>
+    <label>Email
+      <input id="cust-email" type="email" placeholder="name@example.com" />
+    </label>
+    <label>Phone
+      <input id="cust-phone" type="text" placeholder="+971…" />
+    </label>
+    <label>Delivery address
+      <textarea id="cust-address" rows="2" placeholder="Street, area, emirate"></textarea>
+    </label>
+  </section>
+
+  <section class="order-section">
+    <div class="columns">
+      <div class="products" id="medics-products"><p>Loading products…</p></div>
+      <aside class="basket">
+        <h3>Basket</h3>
+        <ul id="medics-cart"></ul>
+        <div class="totals-line"><span>Subtotal</span><span id="medics-subtotal">AED 0.00</span></div>
+        <div class="totals-line"><span>Delivery</span><span>AED 0.00 (AED 25 fee included &amp; waived)</span></div>
+        <div class="totals-line grand"><span>Total</span><span id="medics-total">AED 0.00</span></div>
+        <p class="error-text" id="medics-error"></p>
+        <button id="medics-checkout" disabled>Checkout</button>
+      </aside>
+    </div>
+  </section>
+
+</main>
+<script src="/order-form.js"></script>
+<script src="/medics-order.js"></script>
+</body>
+</html>

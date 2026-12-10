@@ -62,6 +62,7 @@ export type InvoiceData = {
     discountSource: string | null;
     discountLabel: string | null; // e.g. "Discount (15%)" when known, else a generic "Discount"
     deliveryFeeCents: number;
+    serviceChargeCents: number; // 10% pitch-side service charge (Phase D) -- 0 for every non-pitch-side order
     totalCents: number;
     notes: string | null;
     quoteNumber: string | null;
@@ -193,9 +194,15 @@ export function renderInvoicePdf(res: Response, data: InvoiceData): void {
 
   // --- Totals (right-aligned) ---
   const totalsLabelX = 350;
+  // Label width is 160, not the metadata table's 100 -- long labels here
+  // ("Pitch-side service charge", "Discount (Taurus-approved)") wrapped to a
+  // second line at 100 and silently overlapped the row below it, since y
+  // only ever advances by a fixed single-line 15. 160 comfortably fits every
+  // label this invoice actually uses (the longest is ~111pt wide at this
+  // font/size) without crowding the right-aligned value, which stays short.
   const totalsRow = (label: string, value: string, bold = false) => {
     doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor('#000000');
-    doc.text(label, totalsLabelX, y, { width: 100 });
+    doc.text(label, totalsLabelX, y, { width: 160 });
     doc.text(value, totalsLabelX, y, { width: metaValueW, align: 'right' });
     y += 15;
   };
@@ -205,6 +212,9 @@ export function renderInvoicePdf(res: Response, data: InvoiceData): void {
   }
   if (order.deliveryFeeCents > 0) {
     totalsRow('Delivery', money(order.deliveryFeeCents));
+  }
+  if (order.serviceChargeCents > 0) {
+    totalsRow('Pitch-side service charge', money(order.serviceChargeCents));
   }
   doc.font('Helvetica').fontSize(8).fillColor(GRAY);
   doc.text('VAT', totalsLabelX, y, { width: 100 });

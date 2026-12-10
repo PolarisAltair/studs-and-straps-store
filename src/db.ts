@@ -251,6 +251,17 @@ if (!columnExists('variants', 'pack_size')) {
   db.exec(`ALTER TABLE variants ADD COLUMN pack_size INTEGER NOT NULL DEFAULT 1`);
 }
 
+// --- Phase D: tag-based, auto-updating product curation for the pitch-side
+// and medics order-form pages (inventory/stock-system.md rule 10). A nullable,
+// comma-separated list of channel tags (e.g. "pitch_side_in_stock",
+// "medics_order_form") -- see src/channels.json and update-channels.ts, which
+// is what actually sets this. A variant with no tag here is simply absent
+// from every curated channel; "pitch_side_order_in" is computed from the
+// absence of "pitch_side_in_stock" rather than its own tag -- see server.ts.
+if (!columnExists('variants', 'channels')) {
+  db.exec(`ALTER TABLE variants ADD COLUMN channels TEXT`);
+}
+
 // --- One-time migration for databases created before Phase A's order detail ---
 // Same idea again: `orders` already exists on the live database without these
 // columns. Every pre-existing order predates discounts/delivery fees/payment
@@ -312,6 +323,21 @@ if (!columnExists('orders', 'payment_reference')) {
 // (Phase C)" in server.ts).
 if (!columnExists('orders', 'stock_decremented_at')) {
   db.exec(`ALTER TABLE orders ADD COLUMN stock_decremented_at TEXT`);
+}
+
+// --- Phase D columns: which curated order-form channel (if any) an order
+// came through, and the 10% pitch-side service charge amount collected on
+// it. Both nullable/zero-default, so existing orders are simply unaffected.
+// service_charge_cents is deliberately its own column, never folded into
+// subtotal_cents -- it belongs entirely to Polaris and must stay out of the
+// Taurus commission base (finance/invoice-numbering-system.md rule 19 /
+// finance/taurus-monthly-reports.md), exactly like delivery_fee_cents already
+// is.
+if (!columnExists('orders', 'channel')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN channel TEXT`);
+}
+if (!columnExists('orders', 'service_charge_cents')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN service_charge_cents INTEGER NOT NULL DEFAULT 0`);
 }
 
 // --- One-time rebuild for order_items: variant_id was NOT NULL (every item

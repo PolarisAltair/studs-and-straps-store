@@ -144,6 +144,31 @@ An accepted quote becomes an order via `POST /api/quotes/:quoteNumber/order` (co
 - A "PAY ONLINE" link on the invoice PDF (rule 15a) isn't built — that needs a one-off Stripe payment link tied back to marking the order paid, which is its own small feature.
 - No admin UI for any of this yet (Phase G) — it's all bare endpoints for now, same as quotes and manual orders.
 
+## Pitch-side and medics order forms (Phase D)
+
+Two customer-facing pages replace the old hard-coded Shopify pages (`sales/order-forms.md`): `public/pitch-side.html` and `public/medics-order.html`. Both pull their product lists live from the database rather than a hand-edited HTML list, so a line that sells out just disappears (shown disabled, not deleted) with nothing to edit — the exact pain point in `inventory/stock-system.md` rule 10.
+
+Which products show on which form is **tag-based**: `src/channels.json` maps `{ productSlug: { variantName: [channelTag, ...] } }`, applied to the live `variants.channels` column by `npm run update-channels` (same pattern as `update-stock`/`update-discounts` — re-run it any time the curated lists change, no code or HTML edit needed). Three channels:
+
+- `pitch_side_in_stock` — pitch-side page, section 1 ("In stock — take it today"): the curated single-roll/each list from `sales/order-forms.md`, tagged by hand in `channels.json`.
+- `pitch_side_order_in` — pitch-side page, section 2 ("Order in — delivered to you"): **not** a stored tag. Computed at request time as every active product except Custom Logo Print (made to order), minus whatever's tagged `pitch_side_in_stock` — so a line dropped from the in-stock tag falls straight into this list automatically.
+- `medics_order_form` — the medics WhatsApp order form: full boxes only, tagged by hand in `channels.json` same as the in-stock list.
+
+`GET /api/products?channel=<tag>` returns just that channel's catalog (plain `GET /api/products`, used by the main store, is unchanged). `POST /api/checkout` accepts an optional `channel`, and re-validates server-side that every item in the cart is actually allowed on that channel (not just trusted from what the page displayed) — mirrors the existing stock-amount check.
+
+Business rules specific to each channel are enforced server-side, not left to the page:
+
+- **`pitch_side_in_stock`**: adds a 10% pitch-side service charge, computed from the goods subtotal and rounded to the nearest AED (`finance/invoice-numbering-system.md` rule 19) — shown on the invoice as its own "Pitch-side service charge" line, kept in `orders.service_charge_cents`, deliberately **separate from `subtotal_cents`** so it stays out of the Taurus commission base, same reasoning as `delivery_fee_cents`. Delivery is the customer's choice (pitch-side collection, free; or Standard, AED 25) — whatever the page sends.
+- **`pitch_side_order_in`** and **`medics_order_form`**: always carry the fixed AED 25 delivery fee waived via the `MEDICSDELIVERY` code, so the customer pays AED 0 — forced here regardless of what the request sends, not merely defaulted, so a page bug or a direct API call can't skip it or substitute a different code.
+
+Each order also gets `orders.channel` set and an auto-composed `orders.notes` line matching the real historical phrasing exactly (e.g. `"Pitch-side order · ITEMS TO ORDER · Jane Doe · DELIVERY (AED 25 fee paid)"` — yes, it still says "fee paid" even though `MEDICSDELIVERY` nets the customer to AED 0; that's the existing convention being replicated, not a bug), for Taurus-report-style reconciliation later (Phase E).
+
+Note: Custom Logo Print aside, every product sellable through these two pages today is already in `src/catalogue.json` (ordinary Taurus tape/accessories). The separate "First Aid / medics product range" mentioned in `inventory/stock-system.md` is still draft/unpublished and genuinely isn't in the catalog yet — adding it is its own task, not part of this phase.
+
+**Not done here, by design:**
+- No admin UI for editing `channels.json` (Phase G) — it's a JSON file + `npm run update-channels`, same pattern as stock pools and discount codes.
+- `/api/orders/manual` (bank transfer/cash/PayPal, admin-only) doesn't record a `channel`/service charge — these two pages only ever create orders through `POST /api/checkout`.
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -156,7 +181,7 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 ## What's not here yet (by design — see the build roadmap)
 
 - Credit notes and delivery notes (their own PA-CN / DN sequences), a "PAY ONLINE" link on invoices, and a Zoho Books export — see "Invoices (Phase C)" above for exactly what's deferred and why
-- The pitch-side and medics-order pages, and the First Aid / medics product range that sells through them (Phase D)
+- The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover
 - Automated Taurus monthly commission reporting (Phase E)
 - Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet
 - Order confirmation emails, static/legal pages, and PayPal as an actual payment rail rather than just a recordable `payment_method` (Phase H)
