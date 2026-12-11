@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex, nofollow" />
+<title>Studs &amp; Straps — Admin</title>
+<link rel="stylesheet" href="/admin/admin.css" />
+</head>
+<body>
+<header class="admin-header">
+  <img class="site-logo" src="/images/logo.svg" alt="Studs &amp; Straps" />
+  <h1>Admin</h1>
+  <div id="key-status" class="key-status"></div>
+</header>
+
+<nav id="tabs" class="tabs">
+  <button class="tab-btn" data-tab="orders">Orders</button>
+  <button class="tab-btn" data-tab="new-order">New manual order</button>
+  <button class="tab-btn" data-tab="quotes">Quotes</button>
+  <button class="tab-btn" data-tab="invoices">Invoices</button>
+  <button class="tab-btn" data-tab="credit-notes">Credit notes</button>
+  <button class="tab-btn" data-tab="delivery-notes">Delivery notes</button>
+  <button class="tab-btn" data-tab="taurus">Taurus report</button>
+</nav>
+
+<main id="app">
+  <div id="toast" class="toast" hidden></div>
+  <div id="panel"></div>
+</main>
+
+<div id="modal-backdrop" class="modal-backdrop" hidden>
+  <div id="modal" class="modal"></div>
+</div>
+
+<script src="/admin/admin.js"></script>
+</body>
+</html>

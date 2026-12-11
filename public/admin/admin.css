@@ -1,0 +1,86 @@
+/* Admin UI (Phase G) -- a plain internal dashboard over the existing admin
+   API. Shares the storefront's dark theme / neon-green accent (see
+   public/styles.css) but is laid out for dense tables and forms rather than
+   a shopping page, so it has its own stylesheet instead of reusing that
+   one. */
+
+* { box-sizing: border-box; }
+body { font-family: system-ui, sans-serif; background: #1F1F21; color: #fff; margin: 0; }
+
+.admin-header { display: flex; align-items: center; gap: 16px; padding: 16px 24px; border-bottom: 1px solid #333; }
+.admin-header .site-logo { height: 32px; margin: 0; }
+.admin-header h1 { font-size: 18px; color: #CCFF00; margin: 0; flex: 1; }
+.key-status { font-size: 12px; color: #888; }
+.key-status button { font-size: 11px; padding: 4px 8px; margin-left: 8px; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 24px; border-bottom: 1px solid #333; background: #19191b; }
+.tab-btn { background: transparent; color: #ccc; border: 1px solid transparent; padding: 8px 14px; border-radius: 6px; font-weight: 500; cursor: pointer; font-size: 14px; }
+.tab-btn:hover { background: #2a2a2c; color: #fff; }
+.tab-btn.active { background: #2a2a2c; color: #CCFF00; border-color: #3a3a3c; }
+
+main#app { padding: 24px; max-width: 1200px; margin: 0 auto; }
+
+h2 { margin-top: 0; }
+h3 { color: #CCFF00; }
+
+button { background: #CCFF00; color: #1F1F21; border: none; padding: 9px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 14px; }
+button:disabled { background: #555; color: #999; cursor: not-allowed; }
+button.secondary { background: #2a2a2c; color: #fff; border: 1px solid #555; }
+button.danger { background: #d9534f; color: #fff; }
+button.link-btn { background: transparent; color: #CCFF00; padding: 4px 6px; font-weight: 500; text-decoration: underline; }
+
+select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 7px 8px; font-size: 14px; font-family: inherit; }
+label { display: block; font-size: 13px; color: #ccc; margin-bottom: 12px; }
+label > span, label > strong { display: block; margin-bottom: 4px; }
+input[type="checkbox"] { width: auto; display: inline-block; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 16px; }
+.filters label { margin-bottom: 0; min-width: 140px; }
+.filters .field-label { font-size: 12px; color: #999; margin-bottom: 3px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #333; vertical-align: top; }
+th { color: #999; font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: 0.03em; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: #242426; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+.badge-paid { background: #1e3d1e; color: #7fe17f; }
+.badge-pending { background: #3d3415; color: #f0c05a; }
+.badge-void { background: #3d1e1e; color: #e17f7f; }
+.badge-delivered { background: #15293d; color: #7fb6e1; }
+
+.panel-section { background: #2a2a2c; padding: 18px 20px; border-radius: 8px; margin-bottom: 20px; }
+.empty-state { color: #888; padding: 20px 0; }
+.error-text { color: #e17f7f; font-size: 13px; margin-top: 8px; }
+.hint { color: #888; font-size: 12px; margin-top: 4px; }
+
+.item-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.item-row select { flex: 2; }
+.item-row input { flex: 0 0 70px; }
+.item-row button { flex: 0 0 auto; padding: 6px 10px; }
+
+.totals-box { background: #19191b; border: 1px solid #333; border-radius: 6px; padding: 12px 16px; margin-top: 12px; max-width: 320px; }
+.totals-line { display: flex; justify-content: space-between; padding: 3px 0; font-size: 13px; }
+.totals-line.total { font-weight: 700; color: #CCFF00; border-top: 1px solid #333; margin-top: 4px; padding-top: 8px; }
+
+.action-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; overflow-y: auto; z-index: 100; }
+.modal-backdrop[hidden] { display: none; }
+.modal { background: #1F1F21; border: 1px solid #3a3a3c; border-radius: 10px; padding: 24px; max-width: 640px; width: 100%; }
+.modal-close { float: right; }
+
+.toast { position: fixed; top: 16px; right: 16px; background: #2a2a2c; border: 1px solid #555; border-radius: 6px; padding: 12px 18px; font-size: 14px; z-index: 200; max-width: 360px; }
+.toast.error { border-color: #d9534f; color: #e17f7f; }
+.toast.success { border-color: #CCFF00; color: #CCFF00; }
+
+.key-gate { max-width: 420px; margin: 80px auto; text-align: center; }
+.key-gate input { width: 100%; margin: 12px 0; }
+
+.report-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 20px; }
+.report-tile { background: #19191b; border: 1px solid #333; border-radius: 8px; padding: 14px 16px; }
+.report-tile .label { color: #999; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+.report-tile .value { font-size: 20px; font-weight: 700; color: #CCFF00; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.report-tile .value.negative { color: #e17f7f; }

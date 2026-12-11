@@ -150,8 +150,9 @@ An accepted quote becomes an order via `POST /api/quotes/:quoteNumber/order` (co
 
 **Not done here, by design:**
 - The PDF's business/bank details come from env vars (`INVOICE_ISSUER_*`, `INVOICE_BANK_*` — see `.env.example`), left blank until you fill them in on the server. Unset, they render as visible `[Set ... in .env]` placeholders on the PDF itself rather than blank or fabricated — fill these in with the real values before sending a generated invoice to an actual customer.
-- No admin UI for any of this yet (Phase G) — it's all bare endpoints for now, same as quotes and manual orders.
 - A real Zoho Books e-invoicing integration (live API, OAuth) — the CSV export above is the buildable-today version; the full integration needs Zoho credentials Emil hasn't set up yet.
+
+All of the endpoints above now also have a front end — see "Admin UI (Phase G)" below.
 
 ## Pitch-side and medics order forms (Phase D)
 
@@ -175,7 +176,7 @@ Each order also gets `orders.channel` set and an auto-composed `orders.notes` li
 Note: Custom Logo Print aside, every product sellable through these two pages today is already in `src/catalogue.json` (ordinary Taurus tape/accessories). The separate "First Aid / medics product range" mentioned in `inventory/stock-system.md` is still draft/unpublished and genuinely isn't in the catalog yet — adding it is its own task, not part of this phase.
 
 **Not done here, by design:**
-- No admin UI for editing `channels.json` (Phase G) — it's a JSON file + `npm run update-channels`, same pattern as stock pools and discount codes.
+- No admin UI for editing `channels.json` — it's still a JSON file + `npm run update-channels`, same pattern as stock pools and discount codes; this wasn't in scope for the admin UI built in Phase G below.
 - `/api/orders/manual` (bank transfer/cash/PayPal, admin-only) doesn't record a `channel`/service charge — these two pages only ever create orders through `POST /api/checkout`.
 
 ## Taurus monthly commission report (Phase E)
@@ -195,6 +196,25 @@ Deliberately excluded from every figure here, per the agreement: the 10% pitch-s
 - Actual bank transfers already made, or bank/trust account balances.
 - Training/service sales (no training product exists in this catalog, so there's nothing to exclude in code — flag it by hand if that ever changes).
 
+## Admin UI (Phase G)
+
+A single static dashboard at `/admin/` (`public/admin/index.html` + `admin.js` + `admin.css`) over the admin API above — no build step or framework, same plain fetch-and-DOM style as the rest of `public/*.js`. It's gated by the same `x-admin-key` header every curl command in this README already uses: the first visit prompts for it, keeps it in `sessionStorage` for that browser tab only, and re-prompts if the server ever rejects it (key rotated, typo, etc.). It's served as a plain static page with no link from the storefront and no search-engine indexing (`<meta name="robots" content="noindex, nofollow">`) — it isn't linked anywhere a customer would find it, but nothing stops someone who knows the URL from loading the page itself (they just can't do anything without the real key, same as a bare curl call).
+
+Tabs:
+- **Orders** — filter by status/channel/search, click a row for the full detail: items, totals breakdown, customer info, and every action an order can take (create invoice, mark paid, mark delivered, void the invoice, issue a credit note, create a delivery note), each as a small form in a modal rather than a separate page.
+- **New manual order** — the `POST /api/orders/manual` form (bank transfer/cash/PayPal), with a catalog item picker instead of hand-typing variant IDs.
+- **Quotes** — list, filter by status, view/revise a quote, walk its status through sent → accepted/declined/expired, and convert an accepted quote to an order. The "new quote" and "revise" forms share one item-row builder that supports both catalog variants and freeform (non-catalog) lines, same flexibility as the API itself.
+- **Invoices** — every invoice with its void state, a link to its order, a PDF download, and the Zoho Books CSV export button.
+- **Credit notes** / **Delivery notes** — read-only lists (both are created from an order's own detail view, not from these tabs) with PDF downloads and a link back to the order.
+- **Taurus report** — year/month picker over `GET /api/reports/taurus-commission`, rendered as the same summary tiles + per-order table + notes the API returns, plus a CSV download.
+
+One implementation note worth recording: every PDF/CSV route is admin-key-gated, so a plain `<a href>` can't be used for "download the PDF" (it can't send the header) — the UI fetches each as a blob client-side instead. The first version of this opened PDFs with `window.open(blobUrl)` for an in-tab preview; testing it in a real (if headless) Chromium showed that falls over unpredictably — a `blob:` URL opened in a freshly-created window after an `await` doesn't reliably navigate, with no error, just a blank tab. Every PDF and CSV in this UI is instead always a straight browser download (`<a download>`), same as the CSV export already was — one consistent, reliably-working behavior everywhere rather than a preview that sometimes silently does nothing.
+
+**Not done here, by design:**
+- No login/session beyond the single shared `ADMIN_KEY` typed into the browser once — there's no per-user admin accounts, audit log of who did what, or key expiry. Fine for Emil being the only admin today; would need real auth before anyone else gets access.
+- No editing of `src/catalogue.json`, `src/channels.json`, stock pools, or discount codes from the UI — those are still the existing JSON-file-plus-`npm run update-*` workflow.
+- No bulk actions (e.g. mark several orders delivered at once) — every action is one order/quote/invoice at a time, matching the granularity of the underlying endpoints.
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -208,6 +228,5 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 - The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover
 - A real Zoho Books API integration (live OAuth e-invoicing, not the CSV export) — needs Zoho credentials Emil hasn't set up yet
-- Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet
 - Order confirmation emails, static/legal pages, and PayPal as an actual payment rail rather than just a recordable `payment_method` (Phase H)
 - Live Stripe keys, confirmed DB backups, and the DNS cutover itself (Phase I)

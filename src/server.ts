@@ -1283,6 +1283,96 @@ app.post('/api/orders/:orderId/delivered', (req, res) => {
   res.json({ orderId, delivered: true });
 });
 
+// --- Order listing & detail (Admin UI, Phase G) -----------------------------
+//
+// Every other order route is either a narrow write (mark-paid, delivered,
+// invoice) or nested under a specific orderId action -- there was no plain
+// "list the orders" or "show me everything about this one" view until now.
+// These two exist for the admin UI to browse and drill into orders; nothing
+// else depends on them.
+
+app.get('/api/orders', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+  const channel = typeof req.query.channel === 'string' ? req.query.channel : undefined;
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+  const clauses = ['o.organization_id = ?'];
+  const params: unknown[] = [organizationId];
+  if (status) {
+    clauses.push('o.status = ?');
+    params.push(status);
+  }
+  if (channel) {
+    clauses.push('o.channel = ?');
+    params.push(channel);
+  }
+  if (q) {
+    clauses.push('(o.customer_name LIKE ? OR o.email LIKE ? OR o.customer_phone LIKE ? OR o.notes LIKE ?)');
+    const like = `%${q}%`;
+    params.push(like, like, like, like);
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT o.id, o.status, o.channel, o.payment_method, o.customer_name, o.email,
+         o.subtotal_cents, o.discount_cents, o.delivery_fee_cents, o.service_charge_cents,
+         o.total_cents, o.quote_number, o.created_at, o.paid_at, o.delivered_at,
+         i.invoice_number, i.void AS invoice_void
+       FROM orders o
+       LEFT JOIN invoices i ON i.order_id = o.id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY o.created_at DESC
+       LIMIT 500`
+    )
+    .all(...params);
+
+  res.json(rows);
+});
+
+app.get('/api/orders/:orderId', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const orderId = Number(req.params.orderId);
+  const order = db.prepare(`SELECT * FROM orders WHERE id = ? AND organization_id = ?`).get(orderId, organizationId);
+  if (!order) {
+    return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+
+  const items = db.prepare(`SELECT description, quantity, price_cents FROM order_items WHERE order_id = ?`).all(orderId);
+
+  const invoice = db
+    .prepare(`SELECT invoice_number, void, void_reason, created_at FROM invoices WHERE order_id = ?`)
+    .get(orderId) as { invoice_number: string; void: number; void_reason: string | null; created_at: string } | undefined;
+
+  const creditNotes = invoice
+    ? db
+        .prepare(
+          `SELECT cn.credit_note_number, cn.reason, cn.amount_cents, cn.created_at
+             FROM credit_notes cn JOIN invoices i ON i.id = cn.invoice_id
+             WHERE i.order_id = ? ORDER BY cn.created_at DESC`
+        )
+        .all(orderId)
+    : [];
+
+  const deliveryNotes = db
+    .prepare(`SELECT id, dn_number, notes, created_at FROM delivery_notes WHERE order_id = ? ORDER BY created_at DESC`)
+    .all(orderId) as { id: number; dn_number: string; notes: string | null; created_at: string }[];
+  const dnItemsStmt = db.prepare(`SELECT description, quantity_due FROM delivery_note_items WHERE delivery_note_id = ?`);
+  const deliveryNotesWithItems = deliveryNotes.map((dn) => ({ ...dn, items: dnItemsStmt.all(dn.id) }));
+
+  res.json({
+    order,
+    items,
+    invoice: invoice
+      ? { invoiceNumber: invoice.invoice_number, void: !!invoice.void, voidReason: invoice.void_reason, createdAt: invoice.created_at }
+      : null,
+    creditNotes,
+    deliveryNotes: deliveryNotesWithItems,
+  });
+});
+
 // Voids an invoice (rule 3: it keeps its number and is marked VOID,
 // never reissued or reused).
 app.post('/api/invoices/:invoiceNumber/void', (req, res) => {
@@ -1358,7 +1448,7 @@ app.get('/api/credit-notes', (req, res) => {
   if (!requireAdminKey(req, res)) return;
   const rows = db
     .prepare(
-      `SELECT cn.*, i.invoice_number FROM credit_notes cn
+      `SELECT cn.*, i.invoice_number, i.order_id FROM credit_notes cn
        JOIN invoices i ON i.id = cn.invoice_id
        WHERE cn.organization_id = ? ORDER BY cn.created_at DESC`
     )
