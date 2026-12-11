@@ -138,11 +138,20 @@ An accepted quote becomes an order via `POST /api/quotes/:quoteNumber/order` (co
 
 `POST /api/orders/:orderId/mark-paid` records payment arriving after the invoice was issued (the normal case for a quote-derived sale) — `paymentMethod`, optional `paymentReference`. `POST /api/invoices/:invoiceNumber/void` marks an invoice VOID with a required reason, keeping its number rather than reissuing it (rule 3).
 
+### Credit notes, delivery notes, PAY ONLINE, and a Zoho Books export
+
+`POST /api/invoices/:invoiceNumber/credit-notes` (`{ reason, amountCents }`) issues a `PA-CN-YYYY-NNNN` (rule 2) against an existing invoice — `amountCents` is whatever was actually agreed, partial or full, not derived from the invoice (e.g. the AED 25 duplicate-delivery refund noted against PA-2026-0010). Unlike invoices, this sequence does **not** need seeding before first use — the real register has no credit notes issued yet, so there's nothing to collide with — but `POST /api/credit-notes/seed-sequence` exists for parity if one's ever issued by hand first. `GET /api/credit-notes` lists them; `GET /api/credit-notes/:creditNoteNumber/pdf` renders the PDF.
+
+`POST /api/orders/:orderId/delivery-notes` issues a `DN-YYYY-NNNN` (rule 7) — omit `items` to snapshot the full order as it stands, or pass `{ items: [{ description, quantityDue }] }` to cover only part of it, for a partial delivery (PA-2026-0001/Mediclinic needed three delivery notes across three separate shipments of the same order, so there's deliberately no one-note-per-order constraint). The PDF has no prices at all — a tick box, item, Qty Due, a blank Qty Delivered and Notes column, five spare blank rows for anything added by hand at the point of delivery, and two signature blocks (Received by client / Delivered by). **This sequence DOES need seeding** — the real register already has DN-2026-0001 through DN-2026-0014 — run `POST /api/delivery-notes/seed-sequence` with `{"year": 2026, "lastIssuedSequence": 14}` before issuing the first one through this app, same reasoning as the invoice sequence.
+
+`GET /api/orders/:orderId/pay` is the rule-15a "PAY ONLINE" link: deliberately the one endpoint in this whole section with **no** `x-admin-key` check, because it's meant to be clicked directly by a real customer from the invoice PDF, not called by Emil's own tooling. It creates a fresh Stripe Checkout session for the order's current `total_cents` as a single line item and redirects straight to it; setting the order's `stripe_session_id` to that new session means the existing `checkout.session.completed` webhook marks it paid and decrements stock exactly like a normal cart checkout, with no webhook changes needed. Already-paid redirects to `/success.html` instead of charging again; a voided invoice is refused. `GET /api/orders/:orderId/invoice.pdf` automatically includes this link on the PDF whenever the order is unpaid and the invoice isn't void.
+
+`GET /api/invoices/export.csv` is a CSV, not a live Zoho Books API integration (that needs Emil's own Zoho OAuth app and credentials, which don't exist yet). One row per invoice line item — delivery fee, pitch-side service charge, and any discount each get their own synthetic line, matching exactly how they're already itemized on the invoice PDF — because Zoho's importer expects a multi-line invoice as repeated rows sharing one Invoice Number. The column names are sensible labels, not guaranteed to be Zoho's own exact field names; its own import flow has a "Map Fields" step where every column gets remapped by hand regardless, and this hasn't been tested against a real Zoho Books account — check it against Zoho's sample template before relying on it for a real import.
+
 **Not done here, by design:**
 - The PDF's business/bank details come from env vars (`INVOICE_ISSUER_*`, `INVOICE_BANK_*` — see `.env.example`), left blank until you fill them in on the server. Unset, they render as visible `[Set ... in .env]` placeholders on the PDF itself rather than blank or fabricated — fill these in with the real values before sending a generated invoice to an actual customer.
-- Credit notes (`PA-CN-YYYY-NNNN`) and delivery notes (`DN-YYYY-NNNN`) aren't built — both have their own sequence in the numbering doc and are a natural next step, just not in this pass.
-- A "PAY ONLINE" link on the invoice PDF (rule 15a) isn't built — that needs a one-off Stripe payment link tied back to marking the order paid, which is its own small feature.
 - No admin UI for any of this yet (Phase G) — it's all bare endpoints for now, same as quotes and manual orders.
+- A real Zoho Books e-invoicing integration (live API, OAuth) — the CSV export above is the buildable-today version; the full integration needs Zoho credentials Emil hasn't set up yet.
 
 ## Pitch-side and medics order forms (Phase D)
 
@@ -180,8 +189,8 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 ## What's not here yet (by design — see the build roadmap)
 
-- Credit notes and delivery notes (their own PA-CN / DN sequences), a "PAY ONLINE" link on invoices, and a Zoho Books export — see "Invoices (Phase C)" above for exactly what's deferred and why
 - The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover
+- A real Zoho Books API integration (live OAuth e-invoicing, not the CSV export) — needs Zoho credentials Emil hasn't set up yet
 - Automated Taurus monthly commission reporting (Phase E)
 - Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet
 - Order confirmation emails, static/legal pages, and PayPal as an actual payment rail rather than just a recordable `payment_method` (Phase H)

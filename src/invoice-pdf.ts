@@ -71,6 +71,12 @@ export type InvoiceData = {
     paymentReference: string | null;
   };
   items: InvoiceItem[];
+  // Rule 15a: "the invoice PDF can carry a 'PAY ONLINE' box linking to...
+  // checkout, above the bank-transfer details." Only ever set by the caller
+  // for an unpaid, non-void invoice -- see GET /api/orders/:orderId/pay in
+  // server.ts for what this URL actually does (creates a fresh Stripe
+  // Checkout session for the order's current balance and redirects to it).
+  payOnlineUrl?: string | null;
 };
 
 function money(cents: number): string {
@@ -224,6 +230,19 @@ export function renderInvoicePdf(res: Response, data: InvoiceData): void {
   totalsRow('Invoice Total (AED)', money(order.totalCents), true);
   totalsRow('Balance Due (AED)', paid ? money(0) : money(order.totalCents), true);
   y += 10;
+
+  // --- PAY ONLINE box (rule 15a), above the bank-transfer details, only for
+  // an unpaid, non-void invoice with a link actually supplied ---
+  if (!paid && !data.void && data.payOnlineUrl) {
+    const payBoxHeight = 36;
+    doc.rect(PAGE_LEFT, y, CONTENT_WIDTH, payBoxHeight).fill(GREEN);
+    doc.font('Helvetica-Bold').fontSize(11).fillColor('#FFFFFF').text('PAY ONLINE', PAGE_LEFT + 12, y + 8);
+    doc
+      .font('Helvetica').fontSize(9).fillColor('#FFFFFF')
+      .text(data.payOnlineUrl, PAGE_LEFT + 12, y + 22, { width: CONTENT_WIDTH - 24, link: data.payOnlineUrl, underline: true });
+    y += payBoxHeight + 14;
+    doc.fillColor('#000000');
+  }
 
   // --- Payment details / payment received panel ---
   const panelTop = y;

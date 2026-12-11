@@ -412,6 +412,80 @@ db.exec(`
   );
 `);
 
+// Credit notes, numbered PA-CN-YYYY-NNNN per
+// finance/invoice-numbering-system.md rule 2 ("Credit notes use
+// PA-CN-YYYY-NNNN with their own sequence, and reference the original
+// invoice number"). Unlike invoices/delivery notes, the real register in
+// that doc has no credit notes issued yet at all -- there's nothing to
+// collide with -- so credit_note_sequence_state is allowed to start from 0
+// unseeded (getNextCreditNoteSequence below does NOT throw the way
+// getNextInvoiceSequence does); seedCreditNoteSequence still exists for
+// parity/safety if Emil issues one by hand before using this.
+// A credit note can be partial (e.g. the AED 25 duplicate-delivery refund
+// noted against PA-2026-0010) or for the full invoice amount -- amount_cents
+// is whatever was actually agreed, not derived from the invoice.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS credit_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER NOT NULL REFERENCES organizations(id),
+    credit_note_number TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    sequence INTEGER NOT NULL,
+    invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+    reason TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (organization_id, credit_note_number)
+  );
+
+  CREATE TABLE IF NOT EXISTS credit_note_sequence_state (
+    organization_id INTEGER NOT NULL REFERENCES organizations(id),
+    year INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (organization_id, year)
+  );
+`);
+
+// Delivery notes, numbered DN-YYYY-NNNN per rule 7 ("tick box + item + qty
+// due + blank qty delivered + notes, spare blank rows, and signature
+// blocks... No prices"). Unlike credit notes, the real register already has
+// DN-2026-0001 through DN-2026-0014 issued by hand, so this sequence MUST be
+// seeded (same reasoning, and same refuse-if-unseeded behaviour, as
+// invoice_sequence_state) before this app issues its first one.
+//
+// One order can get more than one delivery note (PA-2026-0001/Mediclinic
+// had three, for three partial deliveries), so there's deliberately no
+// UNIQUE(order_id) here, and each note snapshots its own item list/quantities
+// at creation time (delivery_note_items) rather than always mirroring the
+// full order -- a partial delivery covers only some items or quantities.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS delivery_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER NOT NULL REFERENCES organizations(id),
+    dn_number TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    sequence INTEGER NOT NULL,
+    order_id INTEGER NOT NULL REFERENCES orders(id),
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (organization_id, dn_number)
+  );
+
+  CREATE TABLE IF NOT EXISTS delivery_note_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_note_id INTEGER NOT NULL REFERENCES delivery_notes(id),
+    description TEXT NOT NULL,
+    quantity_due INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS delivery_note_sequence_state (
+    organization_id INTEGER NOT NULL REFERENCES organizations(id),
+    year INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (organization_id, year)
+  );
+`);
+
 export type DiscountCode = {
   id: number;
   code: string;
@@ -512,6 +586,95 @@ export function seedInvoiceSequence(
   }
   db.prepare(
     `INSERT INTO invoice_sequence_state (organization_id, year, last_sequence) VALUES (?, ?, ?)
+     ON CONFLICT(organization_id, year) DO UPDATE SET last_sequence = excluded.last_sequence`
+  ).run(organizationId, year, lastIssuedSequence);
+  return { ok: true, lastSequence: lastIssuedSequence };
+}
+
+// --- Credit notes (PA-CN-YYYY-NNNN) -----------------------------------------
+
+export function formatCreditNoteNumber(year: number, sequence: number): string {
+  return `PA-CN-${year}-${String(sequence).padStart(4, '0')}`;
+}
+
+// Unlike getNextInvoiceSequence, this does NOT throw for an unseeded year --
+// see credit_notes' schema comment above: there are no real historical
+// credit note numbers to collide with, so starting a fresh year at 0+1 is
+// safe by default. seedCreditNoteSequence (below) still lets Emil raise the
+// floor if one is ever issued by hand before using this.
+export function getNextCreditNoteSequence(organizationId: number, year: number): number {
+  const row = db
+    .prepare(`SELECT last_sequence FROM credit_note_sequence_state WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { last_sequence: number } | undefined;
+  const next = (row?.last_sequence ?? 0) + 1;
+  db.prepare(
+    `INSERT INTO credit_note_sequence_state (organization_id, year, last_sequence) VALUES (?, ?, ?)
+     ON CONFLICT(organization_id, year) DO UPDATE SET last_sequence = excluded.last_sequence`
+  ).run(organizationId, year, next);
+  return next;
+}
+
+export function seedCreditNoteSequence(
+  organizationId: number,
+  year: number,
+  lastIssuedSequence: number
+): { ok: true; lastSequence: number } | { error: string } {
+  const row = db
+    .prepare(`SELECT last_sequence FROM credit_note_sequence_state WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { last_sequence: number } | undefined;
+  if (row && lastIssuedSequence < row.last_sequence) {
+    return {
+      error: `Refusing to lower the ${year} credit note sequence from ${row.last_sequence} to ${lastIssuedSequence}.`,
+    };
+  }
+  db.prepare(
+    `INSERT INTO credit_note_sequence_state (organization_id, year, last_sequence) VALUES (?, ?, ?)
+     ON CONFLICT(organization_id, year) DO UPDATE SET last_sequence = excluded.last_sequence`
+  ).run(organizationId, year, lastIssuedSequence);
+  return { ok: true, lastSequence: lastIssuedSequence };
+}
+
+// --- Delivery notes (DN-YYYY-NNNN) ------------------------------------------
+
+export function formatDeliveryNoteNumber(year: number, sequence: number): string {
+  return `DN-${year}-${String(sequence).padStart(4, '0')}`;
+}
+
+// Mirrors getNextInvoiceSequence exactly (throws if unseeded): the real
+// register already has DN-2026-0001 through DN-2026-0014 issued by hand, so
+// this MUST be seeded via POST /api/delivery-notes/seed-sequence before this
+// app issues its first delivery note, same reasoning as invoices.
+export function getNextDeliveryNoteSequence(organizationId: number, year: number): number {
+  const row = db
+    .prepare(`SELECT last_sequence FROM delivery_note_sequence_state WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { last_sequence: number } | undefined;
+  if (!row) {
+    throw new Error(
+      `Delivery note sequence for ${year} has not been seeded yet. Call POST /api/delivery-notes/seed-sequence first ` +
+        `with the last DN number already issued for ${year} (see finance/invoice-numbering-system.md).`
+    );
+  }
+  db.prepare(`UPDATE delivery_note_sequence_state SET last_sequence = last_sequence + 1 WHERE organization_id = ? AND year = ?`)
+    .run(organizationId, year);
+  return row.last_sequence + 1;
+}
+
+export function seedDeliveryNoteSequence(
+  organizationId: number,
+  year: number,
+  lastIssuedSequence: number
+): { ok: true; lastSequence: number } | { error: string } {
+  const row = db
+    .prepare(`SELECT last_sequence FROM delivery_note_sequence_state WHERE organization_id = ? AND year = ?`)
+    .get(organizationId, year) as { last_sequence: number } | undefined;
+  if (row && lastIssuedSequence < row.last_sequence) {
+    return {
+      error: `Refusing to lower the ${year} delivery note sequence from ${row.last_sequence} to ${lastIssuedSequence} -- ` +
+        `this app may already have issued a number past that point.`,
+    };
+  }
+  db.prepare(
+    `INSERT INTO delivery_note_sequence_state (organization_id, year, last_sequence) VALUES (?, ?, ?)
      ON CONFLICT(organization_id, year) DO UPDATE SET last_sequence = excluded.last_sequence`
   ).run(organizationId, year, lastIssuedSequence);
   return { ok: true, lastSequence: lastIssuedSequence };

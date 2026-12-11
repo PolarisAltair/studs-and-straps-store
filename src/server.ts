@@ -14,9 +14,17 @@ import {
   getNextInvoiceSequence,
   formatInvoiceNumber,
   seedInvoiceSequence,
+  formatCreditNoteNumber,
+  getNextCreditNoteSequence,
+  seedCreditNoteSequence,
+  formatDeliveryNoteNumber,
+  getNextDeliveryNoteSequence,
+  seedDeliveryNoteSequence,
 } from './db.js';
 import { stripe } from './stripe.js';
 import { renderInvoicePdf } from './invoice-pdf.js';
+import { renderCreditNotePdf } from './credit-note-pdf.js';
+import { renderDeliveryNotePdf } from './delivery-note-pdf.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -1184,11 +1192,18 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
     .prepare(`SELECT description, quantity, price_cents FROM order_items WHERE order_id = ?`)
     .all(orderId) as { description: string; quantity: number; price_cents: number }[];
 
+  // Rule 15a: only offer a PAY ONLINE link for a real outstanding balance --
+  // never on an already-paid or voided invoice, where there's nothing left
+  // to collect (or nothing that should be).
+  const payOnlineUrl =
+    order.status !== 'paid' && !invoice.void ? `${PROTOCOL}://${DOMAIN}/api/orders/${orderId}/pay` : null;
+
   renderInvoicePdf(res, {
     invoiceNumber: invoice.invoice_number,
     issuedDate: invoice.created_at,
     void: !!invoice.void,
     voidReason: invoice.void_reason,
+    payOnlineUrl,
     order: {
       status: order.status,
       customerName: order.customer_name,
@@ -1293,6 +1308,388 @@ app.get('/api/invoices', (req, res) => {
   if (!requireAdminKey(req, res)) return;
   const rows = db.prepare(`SELECT * FROM invoices WHERE organization_id = ? ORDER BY created_at DESC`).all(organizationId);
   res.json(rows);
+});
+
+// --- Credit notes (PA-CN-YYYY-NNNN, rule 2) ---------------------------------
+
+app.post('/api/invoices/:invoiceNumber/credit-notes', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (!reason) {
+    return res.status(400).json({ error: 'reason is required for a credit note' });
+  }
+  const amountCents = Math.round(Number(req.body?.amountCents));
+  if (!Number.isFinite(amountCents) || amountCents <= 0) {
+    return res.status(400).json({ error: 'amountCents must be a positive integer (the amount actually being credited)' });
+  }
+
+  const invoice = db
+    .prepare(`SELECT id FROM invoices WHERE organization_id = ? AND invoice_number = ?`)
+    .get(organizationId, req.params.invoiceNumber) as { id: number } | undefined;
+  if (!invoice) {
+    return res.status(404).json({ error: `No invoice ${req.params.invoiceNumber}` });
+  }
+
+  const year = new Date().getUTCFullYear();
+  const sequence = getNextCreditNoteSequence(organizationId, year);
+  const creditNoteNumber = formatCreditNoteNumber(year, sequence);
+  db.prepare(
+    `INSERT INTO credit_notes (organization_id, credit_note_number, year, sequence, invoice_id, reason, amount_cents)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(organizationId, creditNoteNumber, year, sequence, invoice.id, reason, amountCents);
+
+  res.json({ creditNoteNumber, invoiceNumber: req.params.invoiceNumber, amountCents, reason });
+});
+
+app.post('/api/credit-notes/seed-sequence', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+  const year = Number(req.body?.year);
+  const lastIssuedSequence = Number(req.body?.lastIssuedSequence);
+  if (!Number.isInteger(year) || !Number.isInteger(lastIssuedSequence) || lastIssuedSequence < 0) {
+    return res.status(400).json({ error: 'year and lastIssuedSequence (integer >= 0) are required' });
+  }
+  const result = seedCreditNoteSequence(organizationId, year, lastIssuedSequence);
+  if ('error' in result) return res.status(409).json(result);
+  res.json(result);
+});
+
+app.get('/api/credit-notes', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+  const rows = db
+    .prepare(
+      `SELECT cn.*, i.invoice_number FROM credit_notes cn
+       JOIN invoices i ON i.id = cn.invoice_id
+       WHERE cn.organization_id = ? ORDER BY cn.created_at DESC`
+    )
+    .all(organizationId);
+  res.json(rows);
+});
+
+app.get('/api/credit-notes/:creditNoteNumber/pdf', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const row = db
+    .prepare(
+      `SELECT cn.credit_note_number, cn.created_at, cn.reason, cn.amount_cents,
+              i.invoice_number, o.customer_name, o.customer_address
+       FROM credit_notes cn
+       JOIN invoices i ON i.id = cn.invoice_id
+       JOIN orders o ON o.id = i.order_id
+       WHERE cn.organization_id = ? AND cn.credit_note_number = ?`
+    )
+    .get(organizationId, req.params.creditNoteNumber) as
+    | {
+        credit_note_number: string;
+        created_at: string;
+        reason: string;
+        amount_cents: number;
+        invoice_number: string;
+        customer_name: string | null;
+        customer_address: string | null;
+      }
+    | undefined;
+  if (!row) {
+    return res.status(404).json({ error: `No credit note ${req.params.creditNoteNumber}` });
+  }
+
+  renderCreditNotePdf(res, {
+    creditNoteNumber: row.credit_note_number,
+    issuedDate: row.created_at,
+    reason: row.reason,
+    amountCents: row.amount_cents,
+    invoice: {
+      invoiceNumber: row.invoice_number,
+      customerName: row.customer_name,
+      customerAddress: row.customer_address,
+    },
+  });
+});
+
+// --- Delivery notes (DN-YYYY-NNNN, rule 7) ----------------------------------
+// The real register already has DN-2026-0001 through DN-2026-0014 issued by
+// hand -- seed this with lastIssuedSequence: 14 (same idea as
+// /api/invoices/seed-sequence) before issuing the first one through this app.
+
+app.post('/api/delivery-notes/seed-sequence', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+  const year = Number(req.body?.year);
+  const lastIssuedSequence = Number(req.body?.lastIssuedSequence);
+  if (!Number.isInteger(year) || !Number.isInteger(lastIssuedSequence) || lastIssuedSequence < 0) {
+    return res.status(400).json({ error: 'year and lastIssuedSequence (integer >= 0) are required' });
+  }
+  const result = seedDeliveryNoteSequence(organizationId, year, lastIssuedSequence);
+  if ('error' in result) return res.status(409).json(result);
+  res.json(result);
+});
+
+// items is optional -- omit it to snapshot the full order as it stands (the
+// common case); pass it to cover only part of the order, for a partial
+// delivery (PA-2026-0001/Mediclinic needed three delivery notes across
+// three separate partial shipments of the same order).
+app.post('/api/orders/:orderId/delivery-notes', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const orderId = Number(req.params.orderId);
+  const order = db
+    .prepare(`SELECT id FROM orders WHERE id = ? AND organization_id = ?`)
+    .get(orderId, organizationId) as { id: number } | undefined;
+  if (!order) {
+    return res.status(404).json({ error: `No order ${req.params.orderId}` });
+  }
+
+  let items: { description: string; quantityDue: number }[];
+  if (Array.isArray(req.body?.items) && req.body.items.length > 0) {
+    items = req.body.items.map((it: { description?: unknown; quantityDue?: unknown }) => ({
+      description: String(it.description ?? ''),
+      quantityDue: Number(it.quantityDue) || 0,
+    }));
+    if (items.some((it) => !it.description || it.quantityDue <= 0)) {
+      return res.status(400).json({ error: 'Each item needs a description and a positive quantityDue' });
+    }
+  } else {
+    items = (
+      db.prepare(`SELECT description, quantity FROM order_items WHERE order_id = ?`).all(orderId) as {
+        description: string;
+        quantity: number;
+      }[]
+    ).map((oi) => ({ description: oi.description, quantityDue: oi.quantity }));
+  }
+  if (items.length === 0) {
+    return res.status(400).json({ error: 'Order has no items to put on a delivery note' });
+  }
+
+  const notes = typeof req.body?.notes === 'string' ? req.body.notes : null;
+  const year = new Date().getUTCFullYear();
+
+  let dnNumber: string;
+  try {
+    const sequence = getNextDeliveryNoteSequence(organizationId, year);
+    dnNumber = formatDeliveryNoteNumber(year, sequence);
+    const { lastInsertRowid: dnId } = db
+      .prepare(
+        `INSERT INTO delivery_notes (organization_id, dn_number, year, sequence, order_id, notes) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(organizationId, dnNumber, year, sequence, orderId, notes);
+    const insertItem = db.prepare(
+      `INSERT INTO delivery_note_items (delivery_note_id, description, quantity_due) VALUES (?, ?, ?)`
+    );
+    for (const item of items) insertItem.run(dnId, item.description, item.quantityDue);
+  } catch (err) {
+    return res.status(409).json({ error: (err as Error).message });
+  }
+
+  res.json({ dnNumber, orderId, items });
+});
+
+app.get('/api/delivery-notes', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+  const rows = db
+    .prepare(`SELECT * FROM delivery_notes WHERE organization_id = ? ORDER BY created_at DESC`)
+    .all(organizationId);
+  res.json(rows);
+});
+
+app.get('/api/delivery-notes/:dnNumber/pdf', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const dn = db
+    .prepare(`SELECT * FROM delivery_notes WHERE organization_id = ? AND dn_number = ?`)
+    .get(organizationId, req.params.dnNumber) as
+    | { id: number; dn_number: string; created_at: string; order_id: number; notes: string | null }
+    | undefined;
+  if (!dn) {
+    return res.status(404).json({ error: `No delivery note ${req.params.dnNumber}` });
+  }
+
+  const order = db.prepare(`SELECT customer_name, customer_address FROM orders WHERE id = ?`).get(dn.order_id) as {
+    customer_name: string | null;
+    customer_address: string | null;
+  };
+  const invoice = db.prepare(`SELECT invoice_number FROM invoices WHERE order_id = ?`).get(dn.order_id) as
+    | { invoice_number: string }
+    | undefined;
+  const items = db
+    .prepare(`SELECT description, quantity_due FROM delivery_note_items WHERE delivery_note_id = ?`)
+    .all(dn.id) as { description: string; quantity_due: number }[];
+
+  renderDeliveryNotePdf(res, {
+    dnNumber: dn.dn_number,
+    issuedDate: dn.created_at,
+    notes: dn.notes,
+    order: {
+      invoiceNumber: invoice?.invoice_number ?? null,
+      customerName: order.customer_name,
+      customerAddress: order.customer_address,
+    },
+    items: items.map((it) => ({ description: it.description, quantityDue: it.quantity_due })),
+  });
+});
+
+// --- Pay online (rule 15a) ---------------------------------------------------
+// Public -- this is the link a real customer clicks from the invoice PDF, not
+// an admin tool, so it deliberately has no x-admin-key check. Creates a
+// fresh Stripe Checkout session for the order's current balance (one lump
+// line item, not a re-itemized cart -- total_cents is already the exact
+// amount owed) and 302s straight to it. Setting the order's
+// stripe_session_id to this new session means the existing
+// checkout.session.completed webhook handles everything else exactly like
+// a normal cart checkout -- marks the order paid, decrements stock once
+// (decrementStockForOrderOnce no-ops if it already ran), records discount
+// code usage -- with no webhook changes needed.
+app.get('/api/orders/:orderId/pay', async (req, res) => {
+  const orderId = Number(req.params.orderId);
+  const order = db
+    .prepare(`SELECT id, status, total_cents FROM orders WHERE id = ? AND organization_id = ?`)
+    .get(orderId, organizationId) as { id: number; status: string; total_cents: number } | undefined;
+  if (!order) {
+    return res.status(404).send('Order not found.');
+  }
+  if (order.status === 'paid') {
+    return res.redirect('/success.html');
+  }
+  if (order.total_cents <= 0) {
+    return res.status(400).send('Nothing due on this order.');
+  }
+
+  const invoice = db.prepare(`SELECT invoice_number, void FROM invoices WHERE order_id = ?`).get(orderId) as
+    | { invoice_number: string; void: number }
+    | undefined;
+  if (invoice?.void) {
+    return res.status(400).send('This invoice has been voided.');
+  }
+
+  try {
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      line_items: [
+        {
+          price_data: {
+            currency: 'aed',
+            unit_amount: order.total_cents,
+            product_data: {
+              name: invoice ? `Invoice ${invoice.invoice_number} — balance due` : `Order ${orderId} — balance due`,
+            },
+          },
+          quantity: 1,
+        },
+      ],
+      success_url: `${PROTOCOL}://${DOMAIN}/success.html?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${PROTOCOL}://${DOMAIN}/cancel.html`,
+    });
+
+    db.prepare(`UPDATE orders SET stripe_session_id = ? WHERE id = ?`).run(session.id, orderId);
+    res.redirect(session.url!);
+  } catch (err) {
+    console.error('Payment link failed while talking to Stripe:', err);
+    res.status(500).send('Could not start checkout — please try again in a moment.');
+  }
+});
+
+// --- Zoho Books export -------------------------------------------------------
+// A CSV, not a live API integration (that needs Emil's own Zoho OAuth app
+// and credentials, which don't exist yet -- see README "What's not here
+// yet"). One row per invoice line item (delivery/service-charge/discount
+// each get their own synthetic line, matching exactly how they're already
+// itemized on the invoice PDF and at Stripe checkout), since Zoho's importer
+// expects a multi-line invoice as repeated rows sharing one Invoice Number.
+// Column names here are sensible labels, not guaranteed to be Zoho's own --
+// its import flow has its own "Map Fields" step where any column gets
+// remapped by hand regardless, and this hasn't been tested against a real
+// Zoho Books account. Check it against Zoho's sample template before relying
+// on it for a real import.
+app.get('/api/invoices/export.csv', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const invoices = db
+    .prepare(
+      `SELECT i.invoice_number, i.created_at, i.void, o.id AS order_id, o.customer_name, o.customer_address,
+              o.customer_phone, o.email, o.status, o.delivery_fee_cents, o.service_charge_cents,
+              o.discount_cents, o.discount_code, o.quote_number
+       FROM invoices i JOIN orders o ON o.id = i.order_id
+       WHERE i.organization_id = ? ORDER BY i.created_at ASC`
+    )
+    .all(organizationId) as {
+    invoice_number: string;
+    created_at: string;
+    void: number;
+    order_id: number;
+    customer_name: string | null;
+    customer_address: string | null;
+    customer_phone: string | null;
+    email: string | null;
+    status: string;
+    delivery_fee_cents: number;
+    service_charge_cents: number;
+    discount_cents: number;
+    discount_code: string | null;
+    quote_number: string | null;
+  }[];
+
+  const header = [
+    'Invoice Number', 'Invoice Date', 'Customer Name', 'Customer Address', 'Customer Phone', 'Customer Email',
+    'Status', 'PO/Reference Number', 'Item Name', 'Quantity', 'Item Price', 'Item Total', 'Currency', 'Notes',
+  ];
+  const esc = (v: string | number) => {
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csvRows: string[] = [header.join(',')];
+
+  for (const inv of invoices) {
+    if (inv.void) continue; // nothing to book for a voided invoice
+    const items = db
+      .prepare(`SELECT description, quantity, price_cents FROM order_items WHERE order_id = ?`)
+      .all(inv.order_id) as { description: string; quantity: number; price_cents: number }[];
+
+    const lines: { name: string; qty: number; priceCents: number }[] = items.map((it) => ({
+      name: it.description,
+      qty: it.quantity,
+      priceCents: it.price_cents,
+    }));
+    if (inv.service_charge_cents > 0) {
+      lines.push({ name: 'Pitch-side service charge', qty: 1, priceCents: inv.service_charge_cents });
+    }
+    if (inv.delivery_fee_cents > 0) {
+      lines.push({ name: 'Delivery', qty: 1, priceCents: inv.delivery_fee_cents });
+    }
+    if (inv.discount_cents > 0) {
+      lines.push({
+        name: inv.discount_code ? `Discount (${inv.discount_code})` : 'Discount',
+        qty: 1,
+        priceCents: -inv.discount_cents,
+      });
+    }
+
+    const statusLabel = inv.status === 'paid' ? 'Paid' : 'Due';
+    for (const line of lines) {
+      csvRows.push(
+        [
+          esc(inv.invoice_number),
+          esc(inv.created_at.slice(0, 10)),
+          esc(inv.customer_name || ''),
+          esc(inv.customer_address || ''),
+          esc(inv.customer_phone || ''),
+          esc(inv.email || ''),
+          esc(statusLabel),
+          esc(inv.quote_number || ''),
+          esc(line.name),
+          esc(line.qty),
+          esc((line.priceCents / 100).toFixed(2)),
+          esc(((line.qty * line.priceCents) / 100).toFixed(2)),
+          esc('AED'),
+          esc(''),
+        ].join(',')
+      );
+    }
+  }
+
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="invoices-export-${new Date().toISOString().slice(0, 10)}.csv"`
+  );
+  res.send(csvRows.join('\n'));
 });
 
 app.listen(PORT, () => {
