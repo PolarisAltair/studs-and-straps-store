@@ -258,10 +258,11 @@ function computeServiceChargeCents(subtotalCents: number): number {
   return Math.round(subtotalCents * 0.1 / 100) * 100;
 }
 
-// Matches the real order-note conventions in sales/order-forms.md exactly
-// (including always saying "fee paid" on the two delivered-to-you channels
-// even though MEDICSDELIVERY nets the customer to AED 0 -- that's the
-// historical phrasing being replicated, not a bug).
+// Matches the real order-note conventions in sales/order-forms.md exactly.
+// "fee paid" is literally true for medics_order_form (charged, not waived --
+// Emil, 11 Dec 2026); it's kept as the historical phrasing on
+// pitch_side_order_in too, where MEDICSDELIVERY still nets the customer to
+// AED 0 -- that one is a deliberate match to the old Shopify page, not a bug.
 function buildChannelNotes(channel: Channel | undefined, customerName: string | null, email: string | null): string | null {
   const who = customerName || email || 'walk-up customer';
   if (channel === 'pitch_side_in_stock') return `Pitch-side sale · ${who}`;
@@ -616,16 +617,21 @@ app.post('/api/checkout', async (req, res) => {
   //  - The main store (no channel) always carries the fixed AED 25 Standard
   //    delivery fee -- there's no collection option here (that's only on
   //    the pitch-side page), so every order gets it.
-  //  - The two "delivered to you" channels also always carry it, waived via
-  //    MEDICSDELIVERY so the customer pays AED 0 -- sales/order-forms.md.
+  //  - pitch_side_order_in always carries it too, waived via MEDICSDELIVERY
+  //    so the customer pays AED 0 -- matches the old Shopify page exactly
+  //    (sales/order-forms.md).
+  //  - medics_order_form always carries it and it is NOT waived -- the
+  //    AED 25 is compulsory and actually charged (Emil, 11 Dec 2026).
   //  - pitch_side_in_stock is the one real customer choice (collect for
   //    free, or tick "needs delivery" for Standard) -- left as whatever the
   //    page sends.
   let requestedDeliveryFeeCents = Number(req.body?.deliveryFeeCents) || 0;
   let discountCodeInput: string | undefined = req.body?.discountCode;
-  if (channel === 'pitch_side_order_in' || channel === 'medics_order_form') {
+  if (channel === 'pitch_side_order_in') {
     requestedDeliveryFeeCents = STANDARD_DELIVERY_FEE_CENTS;
     discountCodeInput = 'MEDICSDELIVERY';
+  } else if (channel === 'medics_order_form') {
+    requestedDeliveryFeeCents = STANDARD_DELIVERY_FEE_CENTS;
   } else if (!channel) {
     requestedDeliveryFeeCents = STANDARD_DELIVERY_FEE_CENTS;
   }

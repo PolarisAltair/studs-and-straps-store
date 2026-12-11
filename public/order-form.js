@@ -7,9 +7,9 @@
 // Every amount shown here (subtotal, service charge, delivery, total) is a
 // client-side preview only -- the server recomputes and enforces all of it
 // from scratch in POST /api/checkout (stock, channel eligibility, the 10%
-// service charge, the forced AED 25 delivery + MEDICSDELIVERY on the
-// delivered-to-you channels), so nothing here is trusted for the actual
-// charge.
+// service charge, the forced AED 25 delivery -- waived via MEDICSDELIVERY on
+// pitch_side_order_in, but compulsory and actually charged on
+// medics_order_form), so nothing here is trusted for the actual charge.
 function createBasket(options) {
   const {
     channel,
