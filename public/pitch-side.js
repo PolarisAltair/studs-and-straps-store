@@ -31,6 +31,7 @@ const inStockBasket = createBasket({
   deliveryId: 'in-stock-delivery',
   totalId: 'in-stock-total',
   checkoutBtnId: 'in-stock-checkout',
+  paypalButtonContainerId: 'in-stock-paypal-button-container',
   errorId: 'in-stock-error',
   getDeliveryFeeCents: () => (needsDeliveryCheckbox.checked ? 2500 : 0),
   getCustomer,
@@ -53,6 +54,7 @@ createBasket({
   subtotalId: 'order-in-subtotal',
   totalId: 'order-in-total',
   checkoutBtnId: 'order-in-checkout',
+  paypalButtonContainerId: 'order-in-paypal-button-container',
   errorId: 'order-in-error',
   // AED 25 is always charged then waived server-side (MEDICSDELIVERY) so the
   // customer's total is unaffected either way -- shown here as 0 since

@@ -215,6 +215,52 @@ One implementation note worth recording: every PDF/CSV route is admin-key-gated,
 - No editing of `src/catalogue.json`, `src/channels.json`, stock pools, or discount codes from the UI — those are still the existing JSON-file-plus-`npm run update-*` workflow.
 - No bulk actions (e.g. mark several orders delivered at once) — every action is one order/quote/invoice at a time, matching the granularity of the underlying endpoints.
 
+## Order confirmation emails, legal pages, and PayPal (Phase H)
+
+### Order confirmation emails
+
+`src/email.ts` sends a plain-SMTP order confirmation via `nodemailer` (added as a real dependency — it ships its own TypeScript types) whenever an order becomes paid: the Stripe webhook, `POST /api/orders/manual` (already inserted paid), and `POST /api/orders/:orderId/mark-paid` (the quote-derived path) all fire it, fire-and-forget, right after their existing post-payment work. It's provider-agnostic — any SMTP server works, including a real mailbox's own SMTP or a transactional-email service's SMTP credentials:
+
+```
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=
+```
+
+Left unset (`SMTP_HOST`/`SMTP_FROM` both required), `emailConfigured()` is false and the app quietly never sends anything — no crash, no retry loop, same graceful-degradation pattern as an unset `ADMIN_KEY` or `STRIPE_SECRET_KEY`. An order with no email address on file is skipped silently the same way. `orders.confirmation_email_sent_at` (null until sent) guards against sending twice for the same order across the three call sites. The email shows the invoice number and the quote number it came from when either already exists at send time — for a cart-checkout order that's usually neither yet (the invoice isn't created until someone calls `POST /api/orders/:orderId/invoice`), which is correct, not a bug: the confirmation is about the order being placed/paid, not the invoice being issued.
+
+Tested locally against a throwaway local SMTP catcher (not part of the shipped app) across a plain cash order, a quote-converted order with an invoice number already assigned, an order with an ad-hoc discount, and an order with no email address — all four produced the expected email (or correctly no email at all). **Not tested against a real SMTP provider** — that can only happen once real `SMTP_*` values are set on the server; if the first real send fails, check the server log (`maybeSendOrderConfirmation` logs any error that isn't the benign "not configured" case) before assuming the code itself is wrong.
+
+### Legal pages (Terms, Privacy, Returns & Shipping)
+
+Three static pages under `public/legal/` — `terms.html`, `privacy.html`, `returns.html` — linked from the footer of every storefront page (main store, pitch-side, medics order form, and each other). Content is built from facts already established elsewhere in this project (legal entity, free zone, the Taurus "Authorised Agent" line, UAE-only shipping, AED pricing, delivery fees, payment methods, custom/made-to-order non-cancellation) plus reasonable, clearly-flagged defaults for anything not already decided anywhere (the returns window, who pays return shipping, the refund turnaround).
+
+**These three pages are an unreviewed draft, not final legal text.** Each file says so in an HTML comment at the top of its source, but that's a note to whoever next edits the file, not a substitute for the real thing: **have a qualified lawyer — ideally one familiar with UAE / Ajman free-zone rules — review all three before relying on them with real customers.** Nothing about them should be treated as legally sound just because they're live on the site.
+
+### PayPal as a second payment rail
+
+Alongside Stripe, not instead of it — every checkout-capable page (main store, pitch-side's two baskets, medics) can offer both. Implemented as plain `fetch` calls to PayPal's own REST API (`src/paypal.ts`: OAuth2 client-credentials token, Orders v2 create + capture) rather than `@paypal/checkout-server-sdk` (which PayPal itself has been winding down) or the newer `@paypal/paypal-server-sdk` — three small JSON calls don't need an SDK dependency, and it keeps the same plain, auditable style as the rest of this codebase (no ORMs, raw SQL, no heavy abstractions elsewhere either).
+
+```
+PAYPAL_CLIENT_ID=
+PAYPAL_CLIENT_SECRET=
+PAYPAL_ENV=sandbox   # set to "live" only once using real (live) PayPal app credentials
+```
+
+Left unset, `paypalConfigured()` is false: `GET /api/config/paypal` reports `{enabled:false}`, the storefront's PayPal button never appears (the button container is removed from the page entirely, not just hidden), and the two checkout routes return `503`. Stripe is completely unaffected either way.
+
+Three new routes, all reusing the exact same cart/channel/delivery/discount/service-charge validation Stripe's checkout uses — `POST /api/checkout`'s request logic was extracted into a shared `resolveCheckoutRequest()` specifically so the two payment rails can never quietly price the same cart differently:
+- `GET /api/config/paypal` — public (no admin key), tells the frontend whether to render a PayPal button and what client ID / currency to use, same trust model as Stripe's publishable key.
+- `POST /api/checkout/paypal/create-order` — resolves the cart, creates the PayPal order first, and only inserts the local `orders` row (status `pending`, `payment_method='paypal'`, `paypal_order_id` set) once that succeeds — same external-call-before-local-row ordering Stripe's own handler uses, so a failed/unreachable PayPal API never leaves an orphaned order behind.
+- `POST /api/checkout/paypal/:paypalOrderId/capture` — called by the PayPal Buttons' `onApprove`. Captures the payment, then does exactly what the Stripe webhook does for a card payment: marks the order paid, decrements stock once, records discount-code use, and fires the order-confirmation email. Idempotent against being called twice (a flaky network can make the browser retry) — an already-paid order just confirms success rather than attempting a second capture, which PayPal itself would also reject. Also fills in the order's email from PayPal's own payer email if nothing was collected earlier in the flow (the main store doesn't ask for an email before checkout at all — Stripe's hosted page is normally what collects it there; PayPal's popup plays the same role).
+
+Frontend: `public/paypal-checkout.js` is a small shared helper (`renderPaypalButton(containerId, getCheckoutPayload)`) used by `app.js` and both `order-form.js` baskets. It checks `/api/config/paypal` once, loads PayPal's own JS SDK only if enabled, and renders a PayPal Buttons widget next to the existing "Checkout" button — same show/hide-when-cart-is-empty behavior as the Stripe button.
+
+**Tested locally**: the config endpoint's enabled/disabled branches, the 503s when unconfigured, the capture route's 404 (unknown PayPal order) and idempotent already-paid responses, that a failed `create-order` call leaves no orphaned row, and (via Playwright) that the button container correctly shows/hides/removes itself on every storefront page depending on cart state and configuration. **Not tested**: an actual PayPal sandbox payment end-to-end — this sandbox's network can't reach `api-m.sandbox.paypal.com` or `www.paypal.com` at all (confirmed, not a transient issue), so the live create-order → approve → capture round trip, and the PayPal JS SDK itself loading in a real browser, can only be verified by Emil on the real server once `PAYPAL_CLIENT_ID`/`PAYPAL_CLIENT_SECRET` are set there.
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -228,5 +274,6 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 - The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover
 - A real Zoho Books API integration (live OAuth e-invoicing, not the CSV export) — needs Zoho credentials Emil hasn't set up yet
-- Order confirmation emails, static/legal pages, and PayPal as an actual payment rail rather than just a recordable `payment_method` (Phase H)
+- A lawyer's review of the legal pages added in Phase H (see "Legal pages" above) — they're live, but still an unreviewed draft
+- An actual end-to-end test of the PayPal checkout flow added in Phase H — this sandbox can't reach PayPal's API at all, so that can only happen on the real server
 - Live Stripe keys, confirmed DB backups, and the DNS cutover itself (Phase I)

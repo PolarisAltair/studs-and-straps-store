@@ -340,6 +340,27 @@ if (!columnExists('orders', 'service_charge_cents')) {
   db.exec(`ALTER TABLE orders ADD COLUMN service_charge_cents INTEGER NOT NULL DEFAULT 0`);
 }
 
+// --- Phase H: guards against sending the order-confirmation email twice for
+// the same order (Stripe webhook, manual-order creation, and mark-paid can
+// all be the moment an order first becomes "paid" -- see sendOrderConfirmationEmail
+// in server.ts). Null means "not sent yet", same convention as paid_at/
+// delivered_at/stock_decremented_at above.
+if (!columnExists('orders', 'confirmation_email_sent_at')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN confirmation_email_sent_at TEXT`);
+}
+
+// --- Phase H: PayPal as a real payment rail alongside Stripe.
+// paypal_order_id plays the same role stripe_session_id already does --
+// set when a PayPal order is created (POST /api/checkout/paypal/create-order),
+// looked up again at capture time to find the matching `orders` row. Not
+// declared UNIQUE here: SQLite's ALTER TABLE ADD COLUMN can't add a UNIQUE
+// constraint to an existing table outside a full rebuild, and nothing in
+// this app ever inserts more than one order per PayPal order id anyway, so
+// a plain nullable TEXT column is enough in practice.
+if (!columnExists('orders', 'paypal_order_id')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN paypal_order_id TEXT`);
+}
+
 // --- One-time rebuild for order_items: variant_id was NOT NULL (every item
 // had to be a real catalog variant). Phase C's quote-to-order conversion
 // needs to carry over a quote's freeform (non-catalog) lines too, so

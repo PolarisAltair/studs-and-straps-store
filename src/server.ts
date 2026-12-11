@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import {
   db,
   getOrCreateOrganization,
@@ -22,6 +23,8 @@ import {
   seedDeliveryNoteSequence,
 } from './db.js';
 import { stripe } from './stripe.js';
+import { sendOrderConfirmationEmail } from './email.js';
+import { paypalConfigured, paypalClientId, createPaypalOrder, capturePaypalOrder } from './paypal.js';
 import { renderInvoicePdf } from './invoice-pdf.js';
 import { renderCreditNotePdf } from './credit-note-pdf.js';
 import { renderDeliveryNotePdf } from './delivery-note-pdf.js';
@@ -201,6 +204,89 @@ function decrementStockForOrderOnce(orderId: number): void {
   if (already?.stock_decremented_at) return;
   decrementStockForOrder(orderId);
   db.prepare(`UPDATE orders SET stock_decremented_at = datetime('now') WHERE id = ?`).run(orderId);
+}
+
+// A known discount code's kind/value gives a precise label ("Discount
+// (15%)"); an ad-hoc discount (no code) just gets a generic one, noting
+// when it's Taurus-approved since that's the detail that matters for
+// commission reconciliation. Shared by the invoice PDF and the order
+// confirmation email so the two always describe a discount the same way.
+function resolveDiscountLabel(order: { discount_cents: number; discount_code: string | null; discount_source: string | null }): string | null {
+  if (order.discount_cents <= 0) return null;
+  const code = order.discount_code
+    ? (db
+        .prepare(`SELECT kind, value FROM discount_codes WHERE organization_id = ? AND UPPER(code) = UPPER(?)`)
+        .get(organizationId, order.discount_code) as { kind: string; value: number } | undefined)
+    : undefined;
+  if (code?.kind === 'percent') return `Discount (${code.value}%)`;
+  if (order.discount_source === 'taurus_approved') return 'Discount (Taurus-approved)';
+  return 'Discount';
+}
+
+// Fires the Phase H order-confirmation email the moment an order first
+// becomes "paid" -- called from the three places that can be that moment:
+// the Stripe webhook, POST /api/orders/manual (inserted already paid), and
+// POST /api/orders/:orderId/mark-paid. orders.confirmation_email_sent_at
+// guards against sending it twice for the same order (nothing stops two of
+// those call sites from racing in principle, and mark-paid in particular
+// could be called more than once if misused). Deliberately swallows every
+// failure rather than throwing -- a broken or unconfigured mail server
+// must never break checkout, a manual-order entry, or an admin click, so
+// every call site here is fire-and-forget (not awaited).
+async function maybeSendOrderConfirmation(orderId: number): Promise<void> {
+  const order = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as
+    | {
+        id: number;
+        email: string | null;
+        customer_name: string | null;
+        payment_method: string;
+        subtotal_cents: number;
+        discount_cents: number;
+        discount_code: string | null;
+        discount_source: string | null;
+        delivery_fee_cents: number;
+        service_charge_cents: number;
+        total_cents: number;
+        notes: string | null;
+        quote_number: string | null;
+        confirmation_email_sent_at: string | null;
+      }
+    | undefined;
+  if (!order || !order.email || order.confirmation_email_sent_at) return;
+
+  const items = db
+    .prepare(`SELECT description, quantity, price_cents FROM order_items WHERE order_id = ?`)
+    .all(orderId) as { description: string; quantity: number; price_cents: number }[];
+  const invoice = db.prepare(`SELECT invoice_number FROM invoices WHERE order_id = ?`).get(orderId) as
+    | { invoice_number: string }
+    | undefined;
+
+  const result = await sendOrderConfirmationEmail({
+    orderId: order.id,
+    customerName: order.customer_name,
+    email: order.email,
+    items: items.map((i) => ({ description: i.description, quantity: i.quantity, priceCents: i.price_cents })),
+    subtotalCents: order.subtotal_cents,
+    discountCents: order.discount_cents,
+    discountLabel: resolveDiscountLabel(order),
+    deliveryFeeCents: order.delivery_fee_cents,
+    serviceChargeCents: order.service_charge_cents,
+    totalCents: order.total_cents,
+    paymentMethod: order.payment_method,
+    invoiceNumber: invoice?.invoice_number ?? null,
+    quoteNumber: order.quote_number,
+    notes: order.notes,
+  }).catch((err) => ({ sent: false, error: (err as Error).message }));
+
+  if (result.sent) {
+    db.prepare(`UPDATE orders SET confirmation_email_sent_at = datetime('now') WHERE id = ?`).run(orderId);
+  } else if (result.error && result.error !== 'SMTP not configured') {
+    // Only a genuinely unset mail server stays silent -- anything else
+    // (bad credentials, the SMTP host rejecting the message) is worth a
+    // line in the server log, since there's no admin-UI inbox to surface
+    // it otherwise.
+    console.error(`Order confirmation email for order ${orderId} failed: ${result.error}`);
+  }
 }
 
 function requireAdminKey(req: express.Request, res: express.Response): boolean {
@@ -534,6 +620,10 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
         // the use already happened, so look it up loosely for counting.
         if (code) recordDiscountCodeUse(code.id);
       }
+      // Fire-and-forget (Phase H) -- never let a slow/broken mail server
+      // delay Stripe's webhook ack, which Stripe expects quickly and will
+      // otherwise retry.
+      maybeSendOrderConfirmation(order.id).catch((err) => console.error('Order confirmation email error:', err));
     }
   }
 
@@ -599,23 +689,42 @@ app.get('/api/products', (req, res) => {
   res.json(withVariants);
 });
 
-app.post('/api/checkout', async (req, res) => {
-  const validated = loadAndValidateItems(req.body?.items);
-  if ('error' in validated) {
-    return res.status(400).json({ error: validated.error });
-  }
+// Everything a checkout request needs resolved and validated before either
+// payment rail is touched: the cart itself, which channel (if any) it's on,
+// the server-forced delivery fee and any discount, the pitch-side service
+// charge, and the customer fields -- identical rules regardless of whether
+// the customer ends up paying by card (Stripe, below) or PayPal (Phase H).
+// Shared so the two rails can never quietly drift apart on what an order
+// actually costs.
+type ResolvedCheckout = {
+  lines: ValidatedLine[];
+  subtotalCents: number;
+  channel: Channel | undefined;
+  discount: ResolvedDiscount;
+  serviceChargeCents: number;
+  totalCents: number;
+  email: string | null;
+  customerName: string | null;
+  customerAddress: string | null;
+  customerPhone: string | null;
+  notes: string | null;
+};
+
+function resolveCheckoutRequest(body: Record<string, unknown> | undefined): ResolvedCheckout | { error: string } {
+  const validated = loadAndValidateItems(body?.items as CartItem[] | undefined);
+  if ('error' in validated) return { error: validated.error };
   const { lines, subtotalCents } = validated;
 
-  const channelInput = req.body?.channel;
+  const channelInput = body?.channel;
   if (channelInput !== undefined && channelInput !== null && !isChannel(channelInput)) {
-    return res.status(400).json({ error: `Unknown channel "${channelInput}"` });
+    return { error: `Unknown channel "${channelInput}"` };
   }
   const channel = (channelInput as Channel | undefined) || undefined;
 
   if (channel) {
     for (const line of lines) {
       if (!variantAllowedForChannel(line.variantId, channel)) {
-        return res.status(400).json({ error: `${line.productName} — ${line.name} is not available on this order form` });
+        return { error: `${line.productName} — ${line.name} is not available on this order form` };
       }
     }
   }
@@ -633,8 +742,8 @@ app.post('/api/checkout', async (req, res) => {
   //  - pitch_side_in_stock is the one real customer choice (collect for
   //    free, or tick "needs delivery" for Standard) -- left as whatever the
   //    page sends.
-  let requestedDeliveryFeeCents = Number(req.body?.deliveryFeeCents) || 0;
-  let discountCodeInput: string | undefined = req.body?.discountCode;
+  let requestedDeliveryFeeCents = Number(body?.deliveryFeeCents) || 0;
+  let discountCodeInput = body?.discountCode as string | undefined;
   if (channel === 'pitch_side_order_in') {
     requestedDeliveryFeeCents = STANDARD_DELIVERY_FEE_CENTS;
     discountCodeInput = 'MEDICSDELIVERY';
@@ -645,16 +754,28 @@ app.post('/api/checkout', async (req, res) => {
   }
 
   const discount = resolveDiscount(subtotalCents, requestedDeliveryFeeCents, discountCodeInput);
-  if ('error' in discount) {
-    return res.status(400).json({ error: discount.error });
-  }
+  if ('error' in discount) return { error: discount.error };
 
   const serviceChargeCents = channel === 'pitch_side_in_stock' ? computeServiceChargeCents(subtotalCents) : 0;
+  const totalCents = Math.max(0, subtotalCents - discount.discountCents + discount.deliveryFeeCents + serviceChargeCents);
 
-  const totalCents = Math.max(
-    0,
-    subtotalCents - discount.discountCents + discount.deliveryFeeCents + serviceChargeCents
-  );
+  const email = typeof body?.email === 'string' && body.email ? body.email : null;
+  const customerName = typeof body?.customerName === 'string' && body.customerName ? body.customerName : null;
+  const customerAddress =
+    typeof body?.customerAddress === 'string' && body.customerAddress ? body.customerAddress : null;
+  const customerPhone = typeof body?.customerPhone === 'string' && body.customerPhone ? body.customerPhone : null;
+  const notes = buildChannelNotes(channel, customerName, email);
+
+  return { lines, subtotalCents, channel, discount, serviceChargeCents, totalCents, email, customerName, customerAddress, customerPhone, notes };
+}
+
+app.post('/api/checkout', async (req, res) => {
+  const resolved = resolveCheckoutRequest(req.body);
+  if ('error' in resolved) {
+    return res.status(400).json({ error: resolved.error });
+  }
+  const { lines, subtotalCents, channel, discount, serviceChargeCents, totalCents, email, customerName, customerAddress, customerPhone, notes } =
+    resolved;
 
   type StripeLineItem = {
     price_data: { currency: string; unit_amount: number; product_data: { name: string } };
@@ -680,14 +801,6 @@ app.post('/api/checkout', async (req, res) => {
       quantity: 1,
     });
   }
-
-  const email = typeof req.body?.email === 'string' && req.body.email ? req.body.email : null;
-  const customerName = typeof req.body?.customerName === 'string' && req.body.customerName ? req.body.customerName : null;
-  const customerAddress =
-    typeof req.body?.customerAddress === 'string' && req.body.customerAddress ? req.body.customerAddress : null;
-  const customerPhone =
-    typeof req.body?.customerPhone === 'string' && req.body.customerPhone ? req.body.customerPhone : null;
-  const notes = buildChannelNotes(channel, customerName, email);
 
   // Everything above only ever reads/validates; nothing is written or
   // charged yet. From here on we're talking to Stripe, which can fail for
@@ -757,6 +870,148 @@ app.post('/api/checkout', async (req, res) => {
   } catch (err) {
     console.error('Checkout failed while talking to Stripe:', err);
     res.status(502).json({ error: 'Could not start checkout — please try again in a moment.' });
+  }
+});
+
+// --- PayPal as a real payment rail (Phase H) --------------------------------
+//
+// Alongside Stripe, not instead of it -- every checkout-capable page
+// (main store, pitch-side, medics) can offer both. Public, unlike
+// everything else PayPal-related: the frontend needs to know whether to
+// even render a PayPal button and what client id to render it with (a
+// publishable value by PayPal's own design, same trust model as Stripe's
+// publishable key -- the secret stays server-side in PAYPAL_CLIENT_SECRET).
+app.get('/api/config/paypal', (req, res) => {
+  res.json({
+    enabled: paypalConfigured(),
+    clientId: paypalConfigured() ? paypalClientId() : null,
+    currency: 'AED',
+  });
+});
+
+// Mirrors POST /api/checkout's Stripe flow exactly, just for the PayPal
+// rail: resolves the same cart/channel/delivery/discount/service-charge
+// rules via resolveCheckoutRequest (so the two rails can never quietly
+// charge a different amount for the same cart), creates a PayPal order for
+// that total, and -- only once that succeeds -- inserts the same kind of
+// 'pending' orders row Stripe's handler does, keyed by paypal_order_id
+// instead of stripe_session_id. Same ordering Stripe's handler uses
+// (external call first, local row only on success) so a failed/unreachable
+// PayPal API never leaves an orphaned order row behind. Nothing is charged
+// yet; that only happens once the customer approves and the button's
+// onApprove handler calls /capture below, same division of labour as
+// Stripe's session-create-now/webhook-marks-paid-later.
+app.post('/api/checkout/paypal/create-order', async (req, res) => {
+  if (!paypalConfigured()) {
+    return res.status(503).json({ error: 'PayPal is not configured on this server' });
+  }
+
+  const resolved = resolveCheckoutRequest(req.body);
+  if ('error' in resolved) {
+    return res.status(400).json({ error: resolved.error });
+  }
+  const { lines, subtotalCents, channel, discount, serviceChargeCents, totalCents, email, customerName, customerAddress, customerPhone, notes } =
+    resolved;
+
+  try {
+    const paypalOrderId = await createPaypalOrder(totalCents, randomUUID());
+
+    const { lastInsertRowid: orderId } = db
+      .prepare(
+        `INSERT INTO orders
+           (organization_id, paypal_order_id, status, email, payment_method,
+            subtotal_cents, discount_cents, discount_code, discount_source,
+            delivery_fee_cents, service_charge_cents, channel,
+            customer_name, customer_address, customer_phone, notes, total_cents)
+         VALUES (?, ?, 'pending', ?, 'paypal', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        organizationId,
+        paypalOrderId,
+        email,
+        subtotalCents,
+        discount.discountCents,
+        discount.discountCode,
+        discount.discountSource,
+        discount.deliveryFeeCents,
+        serviceChargeCents,
+        channel || null,
+        customerName,
+        customerAddress,
+        customerPhone,
+        notes,
+        totalCents
+      );
+
+    const insertItem = db.prepare(
+      `INSERT INTO order_items (order_id, variant_id, description, quantity, price_cents) VALUES (?, ?, ?, ?, ?)`
+    );
+    for (const line of lines) {
+      insertItem.run(Number(orderId), line.variantId, `${line.productName} — ${line.name}`, line.quantity, line.priceCents);
+    }
+
+    res.json({ paypalOrderId });
+  } catch (err) {
+    console.error('Checkout failed while talking to PayPal:', err);
+    res.status(502).json({ error: 'Could not start PayPal checkout — please try again in a moment.' });
+  }
+});
+
+// Called by the PayPal Buttons' onApprove handler once the customer has
+// approved payment. Captures the funds, then does exactly what the Stripe
+// webhook does for a card payment: marks the order paid, decrements stock
+// once, records discount-code use, and fires the order-confirmation email
+// -- so from here on a PayPal order is indistinguishable from a card order
+// anywhere else in this app (admin UI, invoices, the Taurus report).
+// Idempotent against being called twice for the same order (a flaky
+// network can make the browser retry onApprove): an already-paid order
+// just confirms success rather than attempting a second capture, which
+// PayPal itself would also reject.
+app.post('/api/checkout/paypal/:paypalOrderId/capture', async (req, res) => {
+  if (!paypalConfigured()) {
+    return res.status(503).json({ error: 'PayPal is not configured on this server' });
+  }
+
+  const order = db
+    .prepare(`SELECT id, status, discount_code FROM orders WHERE paypal_order_id = ? AND organization_id = ?`)
+    .get(req.params.paypalOrderId, organizationId) as
+    | { id: number; status: string; discount_code: string | null }
+    | undefined;
+  if (!order) {
+    return res.status(404).json({ error: 'No order found for this PayPal order' });
+  }
+  if (order.status === 'paid') {
+    return res.json({ ok: true, orderId: order.id, alreadyPaid: true });
+  }
+
+  try {
+    const capture = await capturePaypalOrder(req.params.paypalOrderId);
+    if (capture.status !== 'COMPLETED') {
+      return res.status(402).json({ error: `PayPal did not complete the payment (status: ${capture.status})` });
+    }
+
+    // PayPal's own checkout popup is where the customer actually types an
+    // email (logging into their PayPal account), so this is often the
+    // first point an order gets one at all -- same role Stripe's hosted
+    // page plays for the card rail. COALESCE keeps whatever the order form
+    // itself already collected (medics/pitch-side ask for it directly) and
+    // only fills the gap.
+    const payerEmail = (capture.raw as { payer?: { email_address?: string } })?.payer?.email_address || null;
+    db.prepare(`UPDATE orders SET status = 'paid', paid_at = datetime('now'), email = COALESCE(email, ?) WHERE id = ?`).run(
+      payerEmail,
+      order.id
+    );
+    decrementStockForOrderOnce(order.id);
+    if (order.discount_code) {
+      const code = findActiveDiscountCode(organizationId, order.discount_code);
+      if (code) recordDiscountCodeUse(code.id);
+    }
+    maybeSendOrderConfirmation(order.id).catch((err) => console.error('Order confirmation email error:', err));
+
+    res.json({ ok: true, orderId: order.id });
+  } catch (err) {
+    console.error('PayPal capture failed:', err);
+    res.status(502).json({ error: 'Could not confirm payment with PayPal — please try again in a moment.' });
   }
 });
 
@@ -859,6 +1114,9 @@ app.post('/api/orders/manual', (req, res) => {
   if (discount.codeId != null) {
     recordDiscountCodeUse(discount.codeId);
   }
+  // Fire-and-forget (Phase H) -- a manual order is inserted already paid,
+  // so this is its one and only "became paid" moment.
+  maybeSendOrderConfirmation(Number(orderId)).catch((err) => console.error('Order confirmation email error:', err));
 
   res.json({ orderId, subtotalCents, discountCents: discount.discountCents, deliveryFeeCents: discount.deliveryFeeCents, totalCents });
 });
@@ -1159,25 +1417,7 @@ app.get('/api/orders/:orderId/invoice.pdf', (req, res) => {
     return res.status(404).json({ error: `No order ${req.params.orderId}` });
   }
 
-  // A known discount code's kind/value gives a precise label ("Discount
-  // (15%)"); an ad-hoc discount (no code) just gets a generic one, noting
-  // when it's Taurus-approved since that's the detail that matters for
-  // commission reconciliation.
-  let discountLabel: string | null = null;
-  if (order.discount_cents > 0) {
-    const code = order.discount_code
-      ? (db
-          .prepare(`SELECT kind, value FROM discount_codes WHERE organization_id = ? AND UPPER(code) = UPPER(?)`)
-          .get(organizationId, order.discount_code) as { kind: string; value: number } | undefined)
-      : undefined;
-    if (code?.kind === 'percent') {
-      discountLabel = `Discount (${code.value}%)`;
-    } else if (order.discount_source === 'taurus_approved') {
-      discountLabel = 'Discount (Taurus-approved)';
-    } else {
-      discountLabel = 'Discount';
-    }
-  }
+  const discountLabel = resolveDiscountLabel(order);
 
   const invoice = db.prepare(`SELECT invoice_number, created_at, void, void_reason FROM invoices WHERE order_id = ?`).get(
     orderId
@@ -1255,6 +1495,9 @@ app.post('/api/orders/:orderId/mark-paid', (req, res) => {
     `UPDATE orders SET status = 'paid', payment_method = ?, paid_at = datetime('now'),
        payment_reference = COALESCE(?, payment_reference) WHERE id = ?`
   ).run(paymentMethod, paymentReference, orderId);
+  // Fire-and-forget (Phase H) -- the normal "became paid" moment for a
+  // quote-derived order, which is inserted 'pending' and paid later.
+  maybeSendOrderConfirmation(orderId).catch((err) => console.error('Order confirmation email error:', err));
 
   res.json({ orderId, status: 'paid' });
 });

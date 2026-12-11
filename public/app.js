@@ -96,6 +96,8 @@ function renderCart() {
   document.getElementById('cart-delivery').textContent = money(deliveryCents);
   document.getElementById('cart-total').textContent = money(subtotalCents + deliveryCents);
   document.getElementById('checkout-btn').disabled = cart.length === 0;
+  const paypalContainer = document.getElementById('paypal-button-container');
+  if (paypalContainer) paypalContainer.style.display = cart.length === 0 ? 'none' : '';
 }
 
 document.getElementById('checkout-btn').addEventListener('click', async () => {
@@ -127,3 +129,8 @@ document.getElementById('checkout-btn').addEventListener('click', async () => {
 });
 
 loadProducts();
+
+renderPaypalButton('paypal-button-container', () => ({
+  items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
+  deliveryFeeCents: DELIVERY_FEE_CENTS,
+}));

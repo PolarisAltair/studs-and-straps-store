@@ -22,6 +22,7 @@ function createBasket(options) {
     deliveryId,
     totalId,
     checkoutBtnId,
+    paypalButtonContainerId,
     errorId,
     getDeliveryFeeCents, // () => number
     getCustomer, // () => { email, customerName, customerPhone, customerAddress }
@@ -157,6 +158,10 @@ function createBasket(options) {
     const totalCents = subtotalCents + serviceChargeCents + deliveryFeeCents;
     document.getElementById(totalId).textContent = money(totalCents);
     document.getElementById(checkoutBtnId).disabled = cart.length === 0;
+    if (paypalButtonContainerId) {
+      const paypalContainer = document.getElementById(paypalButtonContainerId);
+      if (paypalContainer) paypalContainer.style.display = cart.length === 0 ? 'none' : '';
+    }
   }
 
   document.getElementById(checkoutBtnId).addEventListener('click', async () => {
@@ -205,6 +210,15 @@ function createBasket(options) {
   });
 
   loadProducts();
+
+  if (paypalButtonContainerId) {
+    renderPaypalButton(paypalButtonContainerId, () => ({
+      items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
+      channel,
+      deliveryFeeCents: getDeliveryFeeCents ? getDeliveryFeeCents() : 0,
+      ...(getCustomer ? getCustomer() : {}),
+    }));
+  }
 
   return { renderCart };
 }

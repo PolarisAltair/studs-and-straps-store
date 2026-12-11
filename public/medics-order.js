@@ -11,6 +11,7 @@ createBasket({
   deliveryId: 'medics-delivery',
   totalId: 'medics-total',
   checkoutBtnId: 'medics-checkout',
+  paypalButtonContainerId: 'medics-paypal-button-container',
   errorId: 'medics-error',
   getDeliveryFeeCents: () => 2500,
   getCustomer: () => ({

@@ -17,6 +17,12 @@ main { display: flex; gap: 24px; padding: 24px; flex-wrap: wrap; }
 .product .qty { width: 56px; flex: 0 0 auto; }
 button { background: #CCFF00; color: #1F1F21; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
 button:disabled { background: #555; color: #999; cursor: not-allowed; }
+
+/* PayPal's own Buttons widget renders its own branded button into this box
+   -- just reserve the vertical spacing so it doesn't sit flush against the
+   Stripe "Checkout" button above it. Hidden by default (inline style) until
+   the basket has items, same as the Stripe button's disabled state. */
+.paypal-button-container { margin-top: 10px; }
 select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }
 
 /* Cart / basket line items -- label on the left, amount right-aligned on
@@ -51,3 +57,19 @@ select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #5
 .totals-line > span:last-child { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .totals-line.grand { color: #fff; font-weight: 700; font-size: 16px; border-top: 1px solid #444; padding-top: 8px; margin-top: 8px; }
 .error-text { color: #ff6b6b; font-size: 13px; min-height: 18px; }
+
+/* Static/legal pages (Phase H) -- plain prose, not the product-grid layout
+   the rest of this stylesheet is built for. */
+/* Overrides the global `main { display: flex; ... }` rule above, which is
+   meant for the product-grid pages (cart sits beside the product list) --
+   a legal page is plain top-to-bottom prose, not a flex row. */
+main.legal-page { display: block; max-width: 720px; margin: 0 auto; padding: 0 24px 48px; line-height: 1.6; color: #ddd; }
+.legal-page h2 { color: #CCFF00; margin-top: 32px; }
+.legal-page h2:first-of-type { margin-top: 0; }
+.legal-page p, .legal-page li { font-size: 15px; }
+.legal-page ul, .legal-page ol { padding-left: 22px; }
+.legal-nav { max-width: 720px; margin: 0 auto; padding: 16px 24px 0; font-size: 13px; }
+.legal-nav a, .site-footer a { color: #CCFF00; text-decoration: none; }
+.legal-nav a:hover, .site-footer a:hover { text-decoration: underline; }
+.legal-updated { color: #888; font-size: 13px; margin-top: 4px; }
+.site-footer { border-top: 1px solid #333; margin-top: 32px; padding: 20px 24px; color: #999; font-size: 13px; display: flex; gap: 16px; flex-wrap: wrap; }
