@@ -70,11 +70,18 @@ function createBasket(options) {
         })
         .join('');
 
+      const thumb = product.image_url
+        ? `<img class="product-thumb" src="${product.image_url}" alt="${product.name}" loading="lazy" onerror="this.remove()" />`
+        : '';
+
       div.innerHTML = `
-        <h3>${product.name}${allSoldOut ? '<span class="sold-out-tag">SOLD OUT</span>' : ''}</h3>
-        <select class="variant-select" ${allSoldOut ? 'disabled' : ''}>${variantOptions}</select>
-        <input type="number" class="qty" value="1" min="1" style="width:60px" ${allSoldOut ? 'disabled' : ''} />
-        <button class="add-btn" ${allSoldOut ? 'disabled' : ''}>${allSoldOut ? 'Sold out' : 'Add to basket'}</button>
+        ${thumb}
+        <div class="product-info">
+          <h3>${product.name}${allSoldOut ? '<span class="sold-out-tag">SOLD OUT</span>' : ''}</h3>
+          <select class="variant-select" ${allSoldOut ? 'disabled' : ''}>${variantOptions}</select>
+          <input type="number" class="qty" value="1" min="1" style="width:60px" ${allSoldOut ? 'disabled' : ''} />
+          <button class="add-btn" ${allSoldOut ? 'disabled' : ''}>${allSoldOut ? 'Sold out' : 'Add to basket'}</button>
+        </div>
       `;
 
       if (!allSoldOut) {

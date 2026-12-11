@@ -25,12 +25,19 @@ async function loadProducts() {
       .map((v) => `<option value="${v.id}" data-price="${v.price_cents}">${v.name} — ${money(v.price_cents)}</option>`)
       .join('');
 
+    const thumb = product.image_url
+      ? `<img class="product-thumb" src="${product.image_url}" alt="${product.name}" loading="lazy" onerror="this.remove()" />`
+      : '';
+
     div.innerHTML = `
-      <h3>${product.name}</h3>
-      <p>${product.description ?? ''}</p>
-      <select class="variant-select">${variantOptions}</select>
-      <input type="number" class="qty" value="1" min="1" />
-      <button class="add-btn">Add to cart</button>
+      ${thumb}
+      <div class="product-info">
+        <h3>${product.name}</h3>
+        <div class="product-description">${product.description ?? ''}</div>
+        <select class="variant-select">${variantOptions}</select>
+        <input type="number" class="qty" value="1" min="1" />
+        <button class="add-btn">Add to cart</button>
+      </div>
     `;
 
     div.querySelector('.add-btn').addEventListener('click', () => {
