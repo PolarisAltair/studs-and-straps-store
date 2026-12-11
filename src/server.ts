@@ -1692,6 +1692,224 @@ app.get('/api/invoices/export.csv', (req, res) => {
   res.send(csvRows.join('\n'));
 });
 
+// --- Taurus monthly commission report (Phase E) -----------------------------
+// finance/taurus-monthly-reports.md: commission = 20% of completed product
+// sales at list price (2.2), "earned in the month payment is received" --
+// so this groups by paid_at, not order/created date, and only ever counts
+// status='paid' orders whose invoice (if any) isn't voided.
+//
+// Two commission treatments (2.3/2.4, and the Exiles exception in 2.3):
+//  - No discount, or a polaris_discretionary one (e.g. EMIL15): Taurus still
+//    gets its full 80% of list price -- the discount comes entirely out of
+//    Polaris's own 20% cut, never out of Taurus's share. Standard box-of-6/
+//    bulk-box list pricing was never a "discount" in this app's data at all
+//    (it's just the per-pack list price), so rule 2.4 ("box discounts don't
+//    reduce commission") falls out automatically rather than needing
+//    special-casing.
+//  - taurus_approved (e.g. the Exiles AED 12.61, approved during Taurus's
+//    visit): Taurus bears its proportional share too -- commission is 20% of
+//    the NET amount actually collected (list minus the discount).
+// Either way, taurusShareCents is the complement of commissionCents against
+// the commission base, not independently rounded, so the two always sum
+// exactly with no rounding gap.
+//
+// Deliberately excluded from every figure here, per the agreement:
+//  - service_charge_cents (the 10% pitch-side charge) -- entirely Polaris's,
+//    and the agreement says not to even mention it in a Taurus report, so
+//    it's left out of every total below, not just zeroed.
+//  - delivery_fee_cents is not part of the commission base (it's not product
+//    sales) but IS still money owed to Polaris on top of commission (the
+//    agreement: delivery charges are "allocated to Polaris... to cover
+//    deliveries"), broken out as its own total -- matches how the real
+//    reports add it on ("Commission 586.08 + delivery 65 = 651.08 to
+//    Polaris").
+//
+// What this does NOT compute, because none of it lives in this app's data:
+// prior-month carryover/over-draw, Taurus-approved expenses (freight,
+// customs, PayPal/Shopify/SWIFT fees), actual bank transfers already made,
+// or training/service sales (no training product exists in this catalog).
+// Those still need the same manual reconciliation as before -- this is the
+// derivable "sales" half of the report, ready to paste into the rest of it.
+function computeCommission(
+  subtotalCents: number,
+  discountCents: number,
+  discountSource: string | null
+): { commissionCents: number; taurusShareCents: number } {
+  if (discountCents > 0 && discountSource === 'taurus_approved') {
+    const netCents = subtotalCents - discountCents;
+    const commissionCents = Math.round(netCents * 0.2);
+    return { commissionCents, taurusShareCents: netCents - commissionCents };
+  }
+  const taurusShareCents = Math.round(subtotalCents * 0.8);
+  const commissionCents = subtotalCents - taurusShareCents - discountCents;
+  return { commissionCents, taurusShareCents };
+}
+
+function monthBounds(year: number, month: number): { start: string; end: string } | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return null;
+  const start = `${year}-${String(month).padStart(2, '0')}-01`;
+  // `month` is 1-indexed (Jan=1); JS Date's month argument is 0-indexed, so
+  // passing it directly (unadjusted) lands on the 1st of the *next* month --
+  // exactly the exclusive upper bound this needs.
+  const end = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+  return { start, end };
+}
+
+type CommissionOrderRow = {
+  id: number;
+  invoice_number: string | null;
+  paid_at: string;
+  customer_name: string | null;
+  payment_method: string;
+  channel: string | null;
+  quote_number: string | null;
+  subtotal_cents: number;
+  discount_cents: number;
+  discount_code: string | null;
+  discount_source: string | null;
+  delivery_fee_cents: number;
+  total_cents: number;
+};
+
+function loadCommissionOrders(year: number, month: number): CommissionOrderRow[] | { error: string } {
+  const bounds = monthBounds(year, month);
+  if (!bounds) return { error: 'year and month (1-12) query params are required' };
+  return db
+    .prepare(
+      `SELECT o.id, i.invoice_number, o.paid_at, o.customer_name, o.payment_method, o.channel,
+              o.quote_number, o.subtotal_cents, o.discount_cents, o.discount_code, o.discount_source,
+              o.delivery_fee_cents, o.total_cents
+       FROM orders o
+       LEFT JOIN invoices i ON i.order_id = o.id
+       WHERE o.organization_id = ? AND o.status = 'paid'
+         AND o.paid_at >= ? AND o.paid_at < ?
+         AND (i.void IS NULL OR i.void = 0)
+       ORDER BY o.paid_at ASC`
+    )
+    .all(organizationId, bounds.start, bounds.end) as CommissionOrderRow[];
+}
+
+app.get('/api/reports/taurus-commission', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const year = Number(req.query.year);
+  const month = Number(req.query.month);
+  const orders = loadCommissionOrders(year, month);
+  if ('error' in orders) return res.status(400).json(orders);
+
+  let subtotalCents = 0;
+  let discountTaurusApprovedCents = 0;
+  let discountPolarisDiscretionaryCents = 0;
+  let commissionCents = 0;
+  let taurusShareCents = 0;
+  let deliveryFeeCents = 0;
+  let cashCollectedCents = 0;
+
+  const orderRows = orders.map((o) => {
+    const { commissionCents: oc, taurusShareCents: ts } = computeCommission(
+      o.subtotal_cents,
+      o.discount_cents,
+      o.discount_source
+    );
+    subtotalCents += o.subtotal_cents;
+    if (o.discount_cents > 0) {
+      if (o.discount_source === 'taurus_approved') discountTaurusApprovedCents += o.discount_cents;
+      else discountPolarisDiscretionaryCents += o.discount_cents;
+    }
+    commissionCents += oc;
+    taurusShareCents += ts;
+    deliveryFeeCents += o.delivery_fee_cents;
+    if (o.payment_method === 'cash') cashCollectedCents += o.total_cents;
+
+    return {
+      orderId: o.id,
+      invoiceNumber: o.invoice_number,
+      paidAt: o.paid_at,
+      customerName: o.customer_name,
+      paymentMethod: o.payment_method,
+      channel: o.channel,
+      quoteNumber: o.quote_number,
+      subtotalCents: o.subtotal_cents,
+      discountCents: o.discount_cents,
+      discountCode: o.discount_code,
+      discountSource: o.discount_source,
+      deliveryFeeCents: o.delivery_fee_cents,
+      commissionCents: oc,
+      taurusShareCents: ts,
+    };
+  });
+
+  res.json({
+    period: `${year}-${String(month).padStart(2, '0')}`,
+    orders: orderRows,
+    totals: {
+      orderCount: orderRows.length,
+      subtotalCents,
+      discountTaurusApprovedCents,
+      discountPolarisDiscretionaryCents,
+      commissionCents,
+      taurusShareCents,
+      deliveryFeeCents,
+      cashCollectedCents,
+      dueToPolarisCents: commissionCents + deliveryFeeCents - cashCollectedCents,
+      dueToTaurusCents: taurusShareCents,
+    },
+    notes: [
+      "dueToPolarisCents/dueToTaurusCents are this month's sales only -- they do NOT include prior-month carryover, Taurus-approved expenses (freight/customs/PayPal/Shopify/SWIFT fees), or bank transfers already made. Reconcile those by hand as before.",
+      "The 10% pitch-side service charge is entirely Polaris's and is excluded from every figure here, per the agreement.",
+      "cashCollectedCents is money already in Polaris's hands (not the bank account) -- it reduces what Polaris still needs to draw/transfer, same as the real reports.",
+    ],
+  });
+});
+
+app.get('/api/reports/taurus-commission.csv', (req, res) => {
+  if (!requireAdminKey(req, res)) return;
+
+  const year = Number(req.query.year);
+  const month = Number(req.query.month);
+  const orders = loadCommissionOrders(year, month);
+  if ('error' in orders) return res.status(400).json(orders);
+
+  const esc = (v: string | number) => {
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const money = (cents: number) => (cents / 100).toFixed(2);
+
+  const header = [
+    'Order ID', 'Invoice Number', 'Paid Date', 'Customer Name', 'Payment Method', 'Channel', 'Quote Number',
+    'Subtotal (List Price)', 'Discount', 'Discount Source', 'Delivery Fee', 'Commission (Polaris)', 'Taurus Share',
+  ];
+  const rows = [header.join(',')];
+  for (const o of orders) {
+    const { commissionCents, taurusShareCents } = computeCommission(o.subtotal_cents, o.discount_cents, o.discount_source);
+    rows.push(
+      [
+        esc(o.id),
+        esc(o.invoice_number || ''),
+        esc(o.paid_at.slice(0, 10)),
+        esc(o.customer_name || ''),
+        esc(o.payment_method),
+        esc(o.channel || ''),
+        esc(o.quote_number || ''),
+        esc(money(o.subtotal_cents)),
+        esc(money(o.discount_cents)),
+        esc(o.discount_source || ''),
+        esc(money(o.delivery_fee_cents)),
+        esc(money(commissionCents)),
+        esc(money(taurusShareCents)),
+      ].join(',')
+    );
+  }
+
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="taurus-commission-${year}-${String(month).padStart(2, '0')}.csv"`
+  );
+  res.send(rows.join('\n'));
+});
+
 app.listen(PORT, () => {
   console.log(`Studs & Straps store listening on port ${PORT}`);
 });

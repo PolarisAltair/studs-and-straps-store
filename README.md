@@ -178,6 +178,23 @@ Note: Custom Logo Print aside, every product sellable through these two pages to
 - No admin UI for editing `channels.json` (Phase G) — it's a JSON file + `npm run update-channels`, same pattern as stock pools and discount codes.
 - `/api/orders/manual` (bank transfer/cash/PayPal, admin-only) doesn't record a `channel`/service charge — these two pages only ever create orders through `POST /api/checkout`.
 
+## Taurus monthly commission report (Phase E)
+
+`GET /api/reports/taurus-commission?year=2026&month=11` (admin-protected) computes the derivable "sales" half of `finance/taurus-monthly-reports.md`'s monthly report directly from order data — one row per order paid that calendar month (grouped by `paid_at`, since commission is "earned in the month payment is received", not the order date), with per-order and total commission/Taurus-share figures. `GET /api/reports/taurus-commission.csv?year=2026&month=11` is the same data as a CSV.
+
+The commission math follows the agreement exactly:
+- No discount, or a `polaris_discretionary` one (e.g. `EMIL15`): Taurus still gets its full 80% of list price — the discount comes entirely out of Polaris's own 20% cut (rule 2.3), never out of Taurus's share. Standard box-of-6/bulk-box list pricing was never modeled as a "discount" at all (it's just each pack size's own list price), so rule 2.4 ("box discounts don't reduce commission") falls out automatically.
+- `taurus_approved` (e.g. the Exiles AED 12.61, approved during Taurus's visit): Taurus bears its proportional share too — commission is 20% of the *net* amount actually collected.
+- Either way, the Taurus share is computed as the exact complement of the commission against the commission base (not independently rounded), so the two always sum correctly with no rounding gap.
+
+Deliberately excluded from every figure here, per the agreement: the 10% pitch-side service charge (entirely Polaris's — the agreement says not to even mention it in a Taurus report, so it's left out, not just zeroed), and any order whose invoice has been voided. Delivery fees aren't part of the commission base either, but — unlike the service charge — they *are* still money owed to Polaris on top of commission, so they're broken out as their own total, matching how the real reports add them on ("Commission 586.08 + delivery 65 = 651.08 to Polaris"). `cashCollectedCents` totals what was collected by `payment_method: 'cash'` — money already in Polaris's hands rather than the bank account, which reduces what Polaris still needs to draw/transfer.
+
+**Not done here, by design** — none of it lives in this app's data, so it still needs the same manual reconciliation as before:
+- Prior-month carryover or over-draw between Polaris and Taurus.
+- Taurus-approved expenses (freight, customs, excess baggage, PayPal/Shopify/SWIFT fees) — these are operational costs, not per-order data.
+- Actual bank transfers already made, or bank/trust account balances.
+- Training/service sales (no training product exists in this catalog, so there's nothing to exclude in code — flag it by hand if that ever changes).
+
 ## Deploying (shares the Sport101 server)
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
@@ -191,7 +208,6 @@ sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restar
 
 - The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover
 - A real Zoho Books API integration (live OAuth e-invoicing, not the CSV export) — needs Zoho credentials Emil hasn't set up yet
-- Automated Taurus monthly commission reporting (Phase E)
 - Admin screens/UI (Phase G) — `/api/orders/manual` exists today but has no front-end yet
 - Order confirmation emails, static/legal pages, and PayPal as an actual payment rail rather than just a recordable `payment_method` (Phase H)
 - Live Stripe keys, confirmed DB backups, and the DNS cutover itself (Phase I)
