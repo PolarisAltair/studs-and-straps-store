@@ -222,6 +222,12 @@ function isChannel(value: unknown): value is Channel {
   return typeof value === 'string' && (CHANNELS as readonly string[]).includes(value);
 }
 
+// finance/invoice-numbering-system.md: "Store shipping: UAE only; 'Standard'
+// AED 25 on every order and 'Pitch-side collection (at events)' AED 0."
+// Used both as the main store's always-on delivery fee and as the fixed
+// "delivered to you" fee on the two forced channels below.
+const STANDARD_DELIVERY_FEE_CENTS = 2500;
+
 const CUSTOM_LOGO_PRINT_SLUG = 'taurus-tear-eab-custom-logo-print';
 
 function hasTag(channels: string | null, tag: string): boolean {
@@ -605,15 +611,23 @@ app.post('/api/checkout', async (req, res) => {
     }
   }
 
-  // The two "delivered to you" channels always carry the fixed AED 25
-  // delivery fee, waived via MEDICSDELIVERY so the customer pays AED 0 —
-  // sales/order-forms.md. Forced here server-side rather than trusted from
-  // the client, same reasoning as the service charge below.
+  // Delivery is forced server-side, never trusted from the client, same
+  // reasoning as the service charge below:
+  //  - The main store (no channel) always carries the fixed AED 25 Standard
+  //    delivery fee -- there's no collection option here (that's only on
+  //    the pitch-side page), so every order gets it.
+  //  - The two "delivered to you" channels also always carry it, waived via
+  //    MEDICSDELIVERY so the customer pays AED 0 -- sales/order-forms.md.
+  //  - pitch_side_in_stock is the one real customer choice (collect for
+  //    free, or tick "needs delivery" for Standard) -- left as whatever the
+  //    page sends.
   let requestedDeliveryFeeCents = Number(req.body?.deliveryFeeCents) || 0;
   let discountCodeInput: string | undefined = req.body?.discountCode;
   if (channel === 'pitch_side_order_in' || channel === 'medics_order_form') {
-    requestedDeliveryFeeCents = 2500;
+    requestedDeliveryFeeCents = STANDARD_DELIVERY_FEE_CENTS;
     discountCodeInput = 'MEDICSDELIVERY';
+  } else if (!channel) {
+    requestedDeliveryFeeCents = STANDARD_DELIVERY_FEE_CENTS;
   }
 
   const discount = resolveDiscount(subtotalCents, requestedDeliveryFeeCents, discountCodeInput);

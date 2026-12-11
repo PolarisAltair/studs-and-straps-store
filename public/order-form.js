@@ -115,10 +115,14 @@ function createBasket(options) {
     for (const item of cart) {
       subtotalCents += item.priceCents * item.quantity;
       const li = document.createElement('li');
-      li.textContent = `${item.label} × ${item.quantity} — ${money(item.priceCents * item.quantity)} `;
+      li.className = 'cart-item';
+      li.innerHTML = `
+        <span class="cart-item-label">${item.label} × ${item.quantity}</span>
+        <span class="cart-item-price">${money(item.priceCents * item.quantity)}</span>
+      `;
       const removeBtn = document.createElement('button');
+      removeBtn.className = 'cart-item-remove';
       removeBtn.textContent = 'Remove';
-      removeBtn.style.marginLeft = '8px';
       removeBtn.addEventListener('click', () => removeFromCart(item.variantId));
       li.appendChild(removeBtn);
       list.appendChild(li);

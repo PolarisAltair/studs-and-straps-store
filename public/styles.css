@@ -4,11 +4,25 @@ h1 { color: #CCFF00; margin: 0; }
 main { display: flex; gap: 24px; padding: 24px; flex-wrap: wrap; }
 #products { flex: 2; min-width: 280px; }
 #cart { flex: 1; min-width: 240px; background: #2a2a2c; padding: 16px; border-radius: 8px; height: fit-content; }
-.product { border: 1px solid #3a3a3c; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-.product h3 { margin-top: 0; }
+.product { border: 1px solid #3a3a3c; border-radius: 8px; padding: 16px; margin-bottom: 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; }
+.product h3 { margin: 0; flex-basis: 100%; }
+.product .variant-select { flex: 1; min-width: 180px; }
+.product .qty { width: 56px; flex: 0 0 auto; }
 button { background: #CCFF00; color: #1F1F21; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
 button:disabled { background: #555; color: #999; cursor: not-allowed; }
 select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }
+
+/* Cart / basket line items -- label on the left, amount right-aligned on
+   the right in its own column so prices line up regardless of label
+   length, with tabular-nums so the digits themselves line up too. */
+#cart-items, .basket ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.cart-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #3a3a3c; font-size: 14px; }
+.cart-item:last-child { border-bottom: none; }
+.cart-item-label { flex: 1; min-width: 0; }
+.cart-item-price { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.cart-item-remove { background: transparent; color: #999; border: 1px solid #555; padding: 2px 8px; font-size: 11px; font-weight: 400; border-radius: 4px; flex: 0 0 auto; }
+.cart-item-remove:hover { color: #fff; border-color: #888; }
+#cart-total { font-variant-numeric: tabular-nums; }
 
 /* Phase D: pitch-side & medics order-form pages */
 .subtitle { color: #999; margin: 4px 0 0; }
@@ -26,6 +40,7 @@ select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #5
 .sold-out-tag { color: #ff6b6b; font-weight: 600; font-size: 12px; margin-left: 8px; }
 .delivery-toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #ccc; margin: 12px 0; }
 .delivery-toggle input { width: auto; }
-.totals-line { display: flex; justify-content: space-between; font-size: 14px; color: #ccc; margin: 4px 0; }
+.totals-line { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; color: #ccc; margin: 4px 0; }
+.totals-line > span:last-child { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .totals-line.grand { color: #fff; font-weight: 700; font-size: 16px; border-top: 1px solid #444; padding-top: 8px; margin-top: 8px; }
 .error-text { color: #ff6b6b; font-size: 13px; min-height: 18px; }
