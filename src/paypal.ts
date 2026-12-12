@@ -29,6 +29,30 @@ export function paypalEnvironment(): 'live' | 'sandbox' {
   return PAYPAL_ENV;
 }
 
+// PayPal has no AED settlement currency at all, for any merchant account,
+// in any country -- confirmed against PayPal's own currency reference
+// (AED only appears in their FX-quote list, never in the list of
+// currencies an order/capture can actually be created in) and matches the
+// real symptom: the checkout popup opens, then silently bounces back
+// with no usable error. This is the same reason the existing manual
+// PayPal sales already settle into a separate WIO USD account rather than
+// AED (finance/invoice-numbering-system.md rule 16) -- PayPal simply can't
+// hold or move AED.
+//
+// The fix is to charge every PayPal order in USD instead, converted from
+// the AED total at the UAE's official USD peg -- 1 USD = AED 3.6725, fixed
+// by the Central Bank since 1997. This is not a market rate that drifts
+// day to day the way a floating pair would; it's a government-set
+// constant, so hardcoding it here is exact, not an approximation that
+// needs refreshing. (All other pricing -- the catalogue, Stripe, invoices,
+// the admin UI, Taurus reports -- stays entirely in AED; this conversion
+// exists only at the PayPal API boundary.)
+export const AED_PER_USD_PEG = 3.6725;
+
+export function aedCentsToUsdCents(aedCents: number): number {
+  return Math.round(aedCents / AED_PER_USD_PEG);
+}
+
 // Client-credentials tokens are short-lived (PayPal's sandbox issues
 // ~9-hour tokens) and fine to reuse across requests until they're close to
 // expiring, rather than fetching a fresh one on every single checkout.
@@ -57,8 +81,14 @@ async function getAccessToken(): Promise<string> {
 // referenceId is any string the caller wants echoed back in
 // purchase_units[].reference_id on capture -- a free-form reconciliation
 // aid, not something this module interprets.
-export async function createPaypalOrder(totalCents: number, referenceId: string): Promise<string> {
+//
+// totalAedCents is the order's real total exactly as resolveCheckoutRequest
+// computed it (in AED, matching every other part of this app) -- converted
+// to USD here, at the PayPal API boundary, since that's the only currency
+// PayPal can actually process for this account. See AED_PER_USD_PEG above.
+export async function createPaypalOrder(totalAedCents: number, referenceId: string): Promise<string> {
   const token = await getAccessToken();
+  const usdCents = aedCentsToUsdCents(totalAedCents);
   const res = await fetch(`${PAYPAL_BASE_URL}/v2/checkout/orders`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -67,7 +97,7 @@ export async function createPaypalOrder(totalCents: number, referenceId: string)
       purchase_units: [
         {
           reference_id: referenceId,
-          amount: { currency_code: 'AED', value: (totalCents / 100).toFixed(2) },
+          amount: { currency_code: 'USD', value: (usdCents / 100).toFixed(2) },
         },
       ],
     }),

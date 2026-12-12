@@ -67,6 +67,21 @@ async function renderPaypalButton(containerId, getCheckoutPayload) {
     return;
   }
 
+  // PayPal has no AED settlement currency at all -- every PayPal order is
+  // actually created and charged in USD server-side (see AED_PER_USD_PEG in
+  // src/paypal.ts), converted at the UAE's official fixed peg. Said here up
+  // front rather than letting the customer discover a different currency
+  // only once they're already inside PayPal's own popup; the exact amount
+  // is still confirmed on PayPal's own screen before they approve anything.
+  if (config.aedPerUsd) {
+    const note = document.createElement('p');
+    note.className = 'paypal-note';
+    note.textContent = `PayPal charges in USD, converted at the official fixed rate (AED ${config.aedPerUsd} = USD 1.00) — the exact amount is shown before you approve.`;
+    container.appendChild(note);
+  }
+  const buttonMount = document.createElement('div');
+  container.appendChild(buttonMount);
+
   window.paypal
     .Buttons({
       style: { layout: 'vertical', color: 'black', shape: 'rect', label: 'paypal' },
@@ -98,5 +113,5 @@ async function renderPaypalButton(containerId, getCheckoutPayload) {
         alert('Something went wrong with PayPal. Please try again, or use card checkout instead.');
       },
     })
-    .render(`#${containerId}`);
+    .render(buttonMount);
 }

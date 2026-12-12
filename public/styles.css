@@ -23,6 +23,7 @@ button:disabled { background: #555; color: #999; cursor: not-allowed; }
    Stripe "Checkout" button above it. Hidden by default (inline style) until
    the basket has items, same as the Stripe button's disabled state. */
 .paypal-button-container { margin-top: 10px; }
+.paypal-note { font-size: 12px; color: #999; margin: 0 0 6px; line-height: 1.4; }
 select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }
 
 /* Cart / basket line items -- label on the left, amount right-aligned on

@@ -24,7 +24,7 @@ import {
 } from './db.js';
 import { stripe } from './stripe.js';
 import { sendOrderConfirmationEmail } from './email.js';
-import { paypalConfigured, paypalClientId, createPaypalOrder, capturePaypalOrder } from './paypal.js';
+import { paypalConfigured, paypalClientId, createPaypalOrder, capturePaypalOrder, AED_PER_USD_PEG } from './paypal.js';
 import { renderInvoicePdf } from './invoice-pdf.js';
 import { renderCreditNotePdf } from './credit-note-pdf.js';
 import { renderDeliveryNotePdf } from './delivery-note-pdf.js';
@@ -881,11 +881,19 @@ app.post('/api/checkout', async (req, res) => {
 // even render a PayPal button and what client id to render it with (a
 // publishable value by PayPal's own design, same trust model as Stripe's
 // publishable key -- the secret stays server-side in PAYPAL_CLIENT_SECRET).
+//
+// currency is 'USD', not 'AED' -- PayPal has no AED settlement currency at
+// all (see AED_PER_USD_PEG in src/paypal.ts), so every PayPal order this
+// app creates is actually in USD. The PayPal JS SDK itself needs to be
+// loaded with that same currency, and aedPerUsd lets the frontend tell the
+// customer up front what they'll actually be charged in USD, rather than
+// that only showing up once they're already inside PayPal's own popup.
 app.get('/api/config/paypal', (req, res) => {
   res.json({
     enabled: paypalConfigured(),
     clientId: paypalConfigured() ? paypalClientId() : null,
-    currency: 'AED',
+    currency: 'USD',
+    aedPerUsd: AED_PER_USD_PEG,
   });
 });
 
