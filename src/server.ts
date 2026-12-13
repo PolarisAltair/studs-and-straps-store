@@ -999,16 +999,54 @@ app.post('/api/checkout/paypal/:paypalOrderId/capture', async (req, res) => {
     }
 
     // PayPal's own checkout popup is where the customer actually types an
-    // email (logging into their PayPal account), so this is often the
-    // first point an order gets one at all -- same role Stripe's hosted
-    // page plays for the card rail. COALESCE keeps whatever the order form
-    // itself already collected (medics/pitch-side ask for it directly) and
-    // only fills the gap.
-    const payerEmail = (capture.raw as { payer?: { email_address?: string } })?.payer?.email_address || null;
-    db.prepare(`UPDATE orders SET status = 'paid', paid_at = datetime('now'), email = COALESCE(email, ?) WHERE id = ?`).run(
-      payerEmail,
-      order.id
-    );
+    // email (logging into their PayPal account) and -- by default, with no
+    // extra request parameters needed -- shows and attaches a shipping
+    // address and name from the buyer's own PayPal profile (that's the
+    // "Ship to: <name> / <address>" block PayPal's popup already shows
+    // before the customer approves). Same role Stripe's hosted page plays
+    // for the card rail, just with more fields. Every COALESCE here keeps
+    // whatever the order form itself already collected (medics/pitch-side
+    // ask for these directly; the main store doesn't ask for any of them)
+    // and only fills the gap -- this is the only place a main-store PayPal
+    // order's name/address/phone come from at all.
+    const raw = capture.raw as {
+      payer?: { email_address?: string; phone?: { phone_number?: { national_number?: string } } };
+      purchase_units?: Array<{
+        shipping?: {
+          name?: { full_name?: string };
+          address?: {
+            address_line_1?: string;
+            address_line_2?: string;
+            admin_area_2?: string;
+            admin_area_1?: string;
+            postal_code?: string;
+            country_code?: string;
+          };
+        };
+      }>;
+    };
+    const payerEmail = raw?.payer?.email_address || null;
+    const payerPhone = raw?.payer?.phone?.phone_number?.national_number || null;
+    const shipping = raw?.purchase_units?.[0]?.shipping;
+    const shippingName = shipping?.name?.full_name || null;
+    const shippingAddress = shipping?.address
+      ? [
+          shipping.address.address_line_1,
+          shipping.address.address_line_2,
+          shipping.address.admin_area_2,
+          shipping.address.admin_area_1,
+          shipping.address.postal_code,
+          shipping.address.country_code,
+        ]
+          .filter(Boolean)
+          .join(', ') || null
+      : null;
+    db.prepare(
+      `UPDATE orders SET status = 'paid', paid_at = datetime('now'),
+         email = COALESCE(email, ?), customer_name = COALESCE(customer_name, ?),
+         customer_address = COALESCE(customer_address, ?), customer_phone = COALESCE(customer_phone, ?)
+       WHERE id = ?`
+    ).run(payerEmail, shippingName, shippingAddress, payerPhone, order.id);
     decrementStockForOrderOnce(order.id);
     if (order.discount_code) {
       const code = findActiveDiscountCode(organizationId, order.discount_code);

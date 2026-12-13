@@ -31,6 +31,13 @@ button:disabled { background: #555; color: #999; cursor: not-allowed; }
    the basket has items, same as the Stripe button's disabled state. */
 .paypal-button-container { margin-top: 10px; }
 .paypal-note { font-size: 12px; color: #999; margin: 0 0 6px; line-height: 1.4; }
+/* "── or ──" between the Stripe "Checkout" button above and the PayPal
+   button this sits in front of -- makes it clear these are two alternative
+   ways to pay for the same cart, not two separate steps. */
+.or-divider { display: flex; align-items: center; color: #777; font-size: 12px; margin: 10px 0; }
+.or-divider::before, .or-divider::after { content: ""; flex: 1; border-bottom: 1px solid #444; }
+.or-divider::before { margin-right: 8px; }
+.or-divider::after { margin-left: 8px; }
 select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 6px; }
 
 /* Cart / basket line items -- label on the left, amount right-aligned on
@@ -49,8 +56,13 @@ select, input, textarea { background: #1F1F21; color: #fff; border: 1px solid #5
 .subtitle { color: #999; margin: 4px 0 0; }
 .panel { background: #2a2a2c; padding: 16px; border-radius: 8px; margin-bottom: 24px; }
 .panel h2 { margin-top: 0; }
-.panel label { display: block; margin-bottom: 10px; font-size: 14px; color: #ccc; }
-.panel input, .panel textarea { display: block; width: 100%; max-width: 420px; margin-top: 4px; box-sizing: border-box; }
+/* #cart gets the same label/input treatment as .panel -- its "Your details"
+   fields (Phase H) live right in the cart aside instead of a separate panel
+   above the product grid, since there's only ever one cart on this page
+   (unlike pitch-side's two baskets, which share one .panel above both). */
+.panel label, #cart label { display: block; margin-bottom: 10px; font-size: 14px; color: #ccc; }
+.panel input, .panel textarea, #cart input, #cart textarea { display: block; width: 100%; max-width: 420px; margin-top: 4px; box-sizing: border-box; }
+#cart h3 { margin: 16px 0 4px; font-size: 15px; }
 .order-section { background: #19191b; border: 1px solid #333; border-radius: 8px; padding: 20px; margin-bottom: 24px; }
 .order-section h2 { margin-top: 0; }
 .help { color: #999; font-size: 14px; margin-top: -8px; }

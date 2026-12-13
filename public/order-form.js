@@ -212,12 +212,16 @@ function createBasket(options) {
   loadProducts();
 
   if (paypalButtonContainerId) {
-    renderPaypalButton(paypalButtonContainerId, () => ({
-      items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
-      channel,
-      deliveryFeeCents: getDeliveryFeeCents ? getDeliveryFeeCents() : 0,
-      ...(getCustomer ? getCustomer() : {}),
-    }));
+    renderPaypalButton(
+      paypalButtonContainerId,
+      () => ({
+        items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
+        channel,
+        deliveryFeeCents: getDeliveryFeeCents ? getDeliveryFeeCents() : 0,
+        ...(getCustomer ? getCustomer() : {}),
+      }),
+      { errorId, validateBeforeCheckout }
+    );
   }
 
   return { renderCart };

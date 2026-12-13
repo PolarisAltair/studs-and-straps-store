@@ -20,6 +20,22 @@
     <div class="totals-line"><span>Subtotal</span><span id="cart-subtotal">AED 0.00</span></div>
     <div class="totals-line"><span>Delivery (Standard, UAE)</span><span id="cart-delivery">AED 0.00</span></div>
     <div class="totals-line grand"><span>Total</span><span id="cart-total">AED 0.00</span></div>
+
+    <h3>Your details</h3>
+    <label>Name
+      <input id="cust-name" type="text" placeholder="Full name" />
+    </label>
+    <label>Email
+      <input id="cust-email" type="email" placeholder="name@example.com" />
+    </label>
+    <label>Phone
+      <input id="cust-phone" type="text" placeholder="+971…" />
+    </label>
+    <label>Delivery address
+      <textarea id="cust-address" rows="2" placeholder="Street, area, emirate"></textarea>
+    </label>
+
+    <p class="error-text" id="cart-error"></p>
     <button id="checkout-btn" disabled>Checkout</button>
     <div id="paypal-button-container" class="paypal-button-container" style="display:none"></div>
   </aside>

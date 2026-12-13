@@ -40,9 +40,27 @@ function loadPaypalSdk(clientId, currency) {
 // createOrder reads the cart lazily, at click time, via the getCheckoutPayload
 // callback, so it's always up to date even though the button itself was
 // rendered against an empty cart on page load).
-async function renderPaypalButton(containerId, getCheckoutPayload) {
+//
+// options.errorId, if given, is the id of a <p class="error-text"> element
+// to show errors in (same one the page's Stripe "Checkout" button already
+// uses) instead of a native alert() -- matches how order-form.js already
+// handles its own checkout errors.
+// options.validateBeforeCheckout, if given, is called before ever hitting
+// the server (same check the Stripe button already runs first) -- returns
+// an error string to cancel, or null/undefined to proceed. Without this, a
+// customer could click the PayPal button and skip past required details
+// (name, delivery address) that the Stripe button's own validation
+// enforces on the same page.
+async function renderPaypalButton(containerId, getCheckoutPayload, options = {}) {
+  const { errorId, validateBeforeCheckout } = options;
   const container = document.getElementById(containerId);
   if (!container) return;
+
+  function showError(message) {
+    const errorEl = errorId ? document.getElementById(errorId) : null;
+    if (errorEl) errorEl.textContent = message;
+    else alert(message);
+  }
 
   let config;
   try {
@@ -67,6 +85,16 @@ async function renderPaypalButton(containerId, getCheckoutPayload) {
     return;
   }
 
+  // A plain "or" divider between the existing Stripe "Checkout" button and
+  // this one -- lives inside the same container that gets removed/hidden
+  // as a unit when PayPal isn't configured or the cart is empty, rather
+  // than a static divider in the page's own HTML that would otherwise be
+  // left dangling above an empty space.
+  const divider = document.createElement('p');
+  divider.className = 'or-divider';
+  divider.textContent = 'or';
+  container.appendChild(divider);
+
   // PayPal has no AED settlement currency at all -- every PayPal order is
   // actually created and charged in USD server-side (see AED_PER_USD_PEG in
   // src/paypal.ts), converted at the UAE's official fixed peg. Said here up
@@ -86,6 +114,19 @@ async function renderPaypalButton(containerId, getCheckoutPayload) {
     .Buttons({
       style: { layout: 'vertical', color: 'black', shape: 'rect', label: 'paypal' },
       createOrder: async () => {
+        if (errorId) {
+          const errorEl = document.getElementById(errorId);
+          if (errorEl) errorEl.textContent = '';
+        }
+        if (validateBeforeCheckout) {
+          const problem = validateBeforeCheckout();
+          if (problem) {
+            // Thrown, not shown directly here -- onError below displays it,
+            // so there's exactly one place that decides how an error reaches
+            // the customer (inline text if this page has one, alert if not).
+            throw new Error(problem);
+          }
+        }
         const res = await fetch('/api/checkout/paypal/create-order', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -93,6 +134,9 @@ async function renderPaypalButton(containerId, getCheckoutPayload) {
         });
         const data = await res.json();
         if (!data.paypalOrderId) {
+          // Surfaces the server's actual reason (e.g. "Only 2 left in
+          // stock", "Cart is empty") rather than a generic message --
+          // onError below shows whatever this Error's message is.
           throw new Error(data.error || 'Could not start PayPal checkout');
         }
         return data.paypalOrderId;
@@ -103,14 +147,14 @@ async function renderPaypalButton(containerId, getCheckoutPayload) {
         });
         const result = await res.json();
         if (!result.ok) {
-          alert(result.error || 'PayPal could not confirm this payment. Please try again.');
+          showError(result.error || 'PayPal could not confirm this payment. Please try again.');
           return;
         }
         window.location.href = '/success.html';
       },
       onError: (err) => {
         console.error('PayPal checkout error:', err);
-        alert('Something went wrong with PayPal. Please try again, or use card checkout instead.');
+        showError((err && err.message) || 'Something went wrong with PayPal. Please try again, or use card checkout instead.');
       },
     })
     .render(buttonMount);

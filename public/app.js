@@ -64,6 +64,34 @@ function addToCart(variantId, quantity, priceCents, label) {
   renderCart();
 }
 
+// Added along with the "Your details" fields in the cart (Phase H) -- the
+// main store never asked for a name, email, phone, or delivery address at
+// all before this, for either payment rail. Stripe's own hosted page forces
+// an email at minimum, and PayPal's popup contributes a shipping address
+// from the buyer's PayPal profile at capture time, but neither reliably
+// gives a delivery address up front, and every order here always ships
+// (there's no pitch-side-style collection option on the main store) --
+// so an address is asked for directly, same requirement medics-order.js
+// already enforces for the same reason.
+function getCustomer() {
+  return {
+    customerName: document.getElementById('cust-name').value.trim() || undefined,
+    email: document.getElementById('cust-email').value.trim() || undefined,
+    customerPhone: document.getElementById('cust-phone').value.trim() || undefined,
+    customerAddress: document.getElementById('cust-address').value.trim() || undefined,
+  };
+}
+
+function validateBeforeCheckout() {
+  if (!document.getElementById('cust-name').value.trim() && !document.getElementById('cust-email').value.trim()) {
+    return 'Please enter at least a name or email before checking out.';
+  }
+  if (!document.getElementById('cust-address').value.trim()) {
+    return 'Please enter a delivery address.';
+  }
+  return null;
+}
+
 function removeFromCart(variantId) {
   const idx = cart.findIndex((i) => i.variantId === variantId);
   if (idx >= 0) cart.splice(idx, 1);
@@ -101,6 +129,16 @@ function renderCart() {
 }
 
 document.getElementById('checkout-btn').addEventListener('click', async () => {
+  const errorEl = document.getElementById('cart-error');
+  if (errorEl) errorEl.textContent = '';
+
+  const problem = validateBeforeCheckout();
+  if (problem) {
+    if (errorEl) errorEl.textContent = problem;
+    else alert(problem);
+    return;
+  }
+
   const checkoutBtn = document.getElementById('checkout-btn');
   checkoutBtn.disabled = true;
   checkoutBtn.textContent = 'Starting checkout…';
@@ -111,18 +149,21 @@ document.getElementById('checkout-btn').addEventListener('click', async () => {
       body: JSON.stringify({
         items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
         deliveryFeeCents: DELIVERY_FEE_CENTS,
+        ...getCustomer(),
       }),
     });
     const data = await res.json();
     if (data.url) {
       window.location.href = data.url;
     } else {
-      alert(data.error || 'Something went wrong starting checkout.');
+      if (errorEl) errorEl.textContent = data.error || 'Something went wrong starting checkout.';
+      else alert(data.error || 'Something went wrong starting checkout.');
       checkoutBtn.disabled = false;
       checkoutBtn.textContent = 'Checkout';
     }
   } catch (err) {
-    alert('Could not reach the server. Please try again.');
+    if (errorEl) errorEl.textContent = 'Could not reach the server. Please try again.';
+    else alert('Could not reach the server. Please try again.');
     checkoutBtn.disabled = false;
     checkoutBtn.textContent = 'Checkout';
   }
@@ -130,7 +171,12 @@ document.getElementById('checkout-btn').addEventListener('click', async () => {
 
 loadProducts();
 
-renderPaypalButton('paypal-button-container', () => ({
-  items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
-  deliveryFeeCents: DELIVERY_FEE_CENTS,
-}));
+renderPaypalButton(
+  'paypal-button-container',
+  () => ({
+    items: cart.map(({ variantId, quantity }) => ({ variantId, quantity })),
+    deliveryFeeCents: DELIVERY_FEE_CENTS,
+    ...getCustomer(),
+  }),
+  { errorId: 'cart-error', validateBeforeCheckout }
+);
