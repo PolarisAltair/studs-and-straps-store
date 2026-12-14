@@ -631,6 +631,20 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
 });
 
 app.use(express.json());
+
+// Legacy Shopify order-form URLs (sales/order-forms.md), kept alive across
+// the DNS cutover (Phase I/Phase 2 of the migration) so things already
+// printed/shared against the old studsandstraps.com -- most notably the
+// pitch-side QR code banner, which encodes studsandstraps.com/pages/pitch-side
+// -- don't 404 once this server starts answering for the real domain. 301
+// (permanent), not 302: this is a genuine one-time URL restructuring, not a
+// temporary redirect, and it lets a QR scanner/browser cache the mapping.
+// Only the two order-form pages are covered here -- redirecting Shopify's
+// old /products/... URLs is separate, broader work (needs a slug mapping,
+// not a fixed one-to-one route) and is still open on the migration roadmap.
+app.get('/pages/pitch-side', (req, res) => res.redirect(301, '/pitch-side.html'));
+app.get('/pages/medics-order', (req, res) => res.redirect(301, '/medics-order.html'));
+
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Optional ?channel= filters to one of the curated pitch-side/medics lists
