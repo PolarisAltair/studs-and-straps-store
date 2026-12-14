@@ -303,6 +303,14 @@ sudo crontab -e
 
 **Not done here, by design:** this only runs where the crontab line above has actually been added — `deploy/install.sh`/`update.sh` don't add it automatically, so it needs that one manual step on the server; and restoring from a backup is a manual `gunzip` + `better-sqlite3`/`sqlite3` file-swap, not a scripted restore command (deliberately — restoring is rare and risky enough that an explicit, visible manual step beats a one-liner that could be run by accident).
 
+### Monitoring (Phase I)
+
+`GET /health` is a public, cheap (one `SELECT 1`) endpoint for an external uptime monitor to poll — it checks that the DB connection itself is alive, not just that the Express process answers. Point a free uptime service (UptimeRobot, Better Stack, etc.) at `https://beta.studsandstraps.com/health` every few minutes with email/SMS alerting on failure; the container's own `restart: unless-stopped` already recovers from most crashes on its own, so this is about *you* finding out fast, not recovery.
+
+`deploy/backup.sh` pings `BACKUP_HEALTHCHECK_URL` (set in `.env` — see `.env.example`) after every run, if set: the plain URL on success, `$URL/fail` if the backup itself failed. A check URL from `healthchecks.io`'s free tier works well here — it alerts you if the expected daily ping doesn't arrive at all (cron silently disabled, box rebooted without it, etc.), which `backups/backup.log` can't do on its own since nothing's watching it. Left unset, nothing changes — backups still run and log exactly as before.
+
+Instance-level health (is the EC2 box itself up, not just the app) is a CloudWatch alarm on the instance's own `StatusCheckFailed` metric, set up directly in the AWS console/EC2 service — nothing in this repo to wire up for that one.
+
 ## What's not here yet (by design — see the build roadmap)
 
 - The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover. First Aid items will need sourcing from a different supplier before this can move forward; pricing is TBC until that sourcing agreement is in place.

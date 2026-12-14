@@ -632,6 +632,24 @@ app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), (req, re
 
 app.use(express.json());
 
+// Health check for external uptime monitoring (Phase I). Deliberately public
+// (no x-admin-key) -- an uptime monitor can't send custom headers on most
+// free plans -- and deliberately cheap: one trivial SELECT, not a real query
+// against orders/products, so it can be polled every minute or two without
+// adding load. Checks that the DB connection itself is alive (the thing most
+// likely to actually fail under this app, e.g. a corrupt/locked SQLite file)
+// rather than just "the Express process is running", which a dead container
+// wouldn't even be able to answer anyway.
+app.get('/health', (req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    res.json({ status: 'ok', time: new Date().toISOString() });
+  } catch (err) {
+    console.error('[health] DB check failed:', err);
+    res.status(503).json({ status: 'error', time: new Date().toISOString() });
+  }
+});
+
 // Legacy Shopify order-form URLs (sales/order-forms.md), kept alive across
 // the DNS cutover (Phase I/Phase 2 of the migration) so things already
 // printed/shared against the old studsandstraps.com -- most notably the
