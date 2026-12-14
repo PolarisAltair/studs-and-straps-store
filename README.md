@@ -284,10 +284,24 @@ sudo bash deploy/install.sh   # first time: installs Docker if needed, creates t
 sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restarts
 ```
 
+### Database backups (Phase I)
+
+`npm run backup-db` (`src/backup-db.ts`) takes a safe snapshot of the live SQLite database with better-sqlite3's own online backup API — not a plain file copy, which can miss not-yet-checkpointed writes since the app runs in WAL mode — gzips it to `backups/store-<timestamp>.db.gz`, and prunes anything older than `BACKUP_RETENTION_DAYS` (default 14) so the directory doesn't grow forever. `./backups` is already bind-mounted into the container (`docker-compose.yml`), so a backup taken inside the container lands on the host too.
+
+`deploy/backup.sh` wraps this for cron: it runs `docker compose exec -T app npm run backup-db` and appends output to `backups/backup.log`. Add it to the server's crontab once, e.g. for a nightly 2am run:
+
+```bash
+sudo crontab -e
+# add:
+0 2 * * * /path/to/studs-and-straps-store/deploy/backup.sh
+```
+
+**Not done here, by design:** this only runs where the crontab line above has actually been added — `deploy/install.sh`/`update.sh` don't add it automatically, so it needs that one manual step on the server; and restoring from a backup is a manual `gunzip` + `better-sqlite3`/`sqlite3` file-swap, not a scripted restore command (deliberately — restoring is rare and risky enough that an explicit, visible manual step beats a one-liner that could be run by accident).
+
 ## What's not here yet (by design — see the build roadmap)
 
-- The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover
-- A real Zoho Books API integration (live OAuth e-invoicing, not the CSV export) — needs Zoho credentials Emil hasn't set up yet
-- A lawyer's review of the legal pages added in Phase H (see "Legal pages" above) — they're live, but still an unreviewed draft
-- An actual end-to-end test of the PayPal checkout flow added in Phase H — this sandbox can't reach PayPal's API at all, so that can only happen on the real server
-- Live Stripe keys, confirmed DB backups, and the DNS cutover itself (Phase I)
+- The separate First Aid / medics product range (still draft/unpublished, not in the catalog) — see "Pitch-side and medics order forms (Phase D)" above for what that phase did and didn't cover. First Aid items will need sourcing from a different supplier before this can move forward; pricing is TBC until that sourcing agreement is in place.
+- A real Zoho Books API integration *in this codebase* (automated invoice push via Zoho's own REST API, not the CSV export) — Zoho Books itself (the "Polaris Altair FZE LLC" org, chart of accounts, live Wio bank feeds) is now set up and in active use, but this store's own OAuth client credentials for calling Zoho's API directly from `src/` haven't been created yet, so invoices still move over via the CSV export above until that's built.
+- A lawyer's review of the legal pages added in Phase H (see "Legal pages" above) — they're live, but still an unreviewed draft.
+- A live (non-sandbox) PayPal transaction — the sandbox flow has been fully confirmed end-to-end by Emil on the real server (see "PayPal as a second payment rail" above), but nobody's tested with real PayPal app credentials (`PAYPAL_ENV=live`) yet.
+- Confirming Stripe is genuinely running on live (not test) keys on the real server, verifying the new nightly backup cron job above actually runs once it's added to the server's crontab, and the DNS cutover itself (Phase I).
