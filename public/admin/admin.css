@@ -67,6 +67,9 @@ tr.clickable:hover td { background: #242426; }
 
 .action-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
+.link-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.link-row code { background: #19191b; border: 1px solid #333; border-radius: 4px; padding: 7px 10px; font-size: 13px; color: #CCFF00; word-break: break-all; }
+
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; overflow-y: auto; z-index: 100; }
 .modal-backdrop[hidden] { display: none; }
 .modal { background: #1F1F21; border: 1px solid #3a3a3c; border-radius: 10px; padding: 24px; max-width: 640px; width: 100%; }

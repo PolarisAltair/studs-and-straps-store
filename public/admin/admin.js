@@ -183,6 +183,7 @@ const TAB_RENDERERS = {
   'credit-notes': renderCreditNotesTab,
   'delivery-notes': renderDeliveryNotesTab,
   taurus: renderTaurusTab,
+  links: renderLinksTab,
 };
 
 function switchTab(tab) {
@@ -1111,6 +1112,63 @@ async function renderDeliveryNotesTab() {
   }
   for (const b of container.querySelectorAll('[data-pdf]')) {
     b.addEventListener('click', () => downloadBlob(`/api/delivery-notes/${b.dataset.pdf}/pdf`, `delivery-note-${decodeURIComponent(b.dataset.pdf)}.pdf`));
+  }
+}
+
+// =====================================================================
+// Order form links tab
+// =====================================================================
+//
+// Pitch-side and the medics order form are deliberately NOT linked from the
+// main store or from each other (each is for a specific circumstance --
+// an event, a medics WhatsApp order -- not general browsing), so this tab
+// exists purely so Emil can always find/copy/open the current URLs without
+// digging through the HTML. Built from window.location.origin + the known
+// static path, so it automatically shows the right domain whether this is
+// loaded from beta.studsandstraps.com today or studsandstraps.com after
+// the DNS cutover -- nothing here needs updating when that happens.
+
+const ORDER_FORM_LINKS = [
+  {
+    title: 'Pitch-side sales',
+    path: '/pitch-side.html',
+    note: "In-stock sales (10% pitch-side charge) plus ordering Taurus stock in, for use at events. This is the URL behind the printed QR banner.",
+  },
+  {
+    title: 'Medics order form',
+    path: '/medics-order.html',
+    note: 'Full-box-only ordering for medics/first-aiders, shared directly (e.g. WhatsApp).',
+  },
+];
+
+function renderLinksTab() {
+  const panel = document.getElementById('panel');
+  const origin = window.location.origin;
+  panel.innerHTML = `
+    <h2>Order form links</h2>
+    <p class="hint">Neither page below is linked from the main store or from each other -- they're only reached by sharing the URL directly for the specific circumstance it's meant for.</p>
+    ${ORDER_FORM_LINKS.map((l, i) => `
+      <div class="panel-section">
+        <h3>${escapeHtml(l.title)}</h3>
+        <p class="hint">${escapeHtml(l.note)}</p>
+        <div class="link-row">
+          <code>${escapeHtml(origin + l.path)}</code>
+          <button class="secondary" type="button" data-copy-idx="${i}">Copy</button>
+          <a href="${l.path}" target="_blank" rel="noopener"><button class="secondary" type="button">Open</button></a>
+        </div>
+      </div>
+    `).join('')}
+  `;
+  for (const b of panel.querySelectorAll('[data-copy-idx]')) {
+    b.addEventListener('click', async () => {
+      const url = origin + ORDER_FORM_LINKS[Number(b.dataset.copyIdx)].path;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast('Link copied');
+      } catch {
+        toast('Could not copy automatically -- select and copy the URL above', 'error');
+      }
+    });
   }
 }
 
