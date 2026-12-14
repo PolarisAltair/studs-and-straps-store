@@ -6,6 +6,16 @@ header { padding: 24px; border-bottom: 1px solid #333; display: flex; align-item
 h1 { color: #CCFF00; margin: 0; }
 main { display: flex; gap: 24px; padding: 24px; flex-wrap: wrap; }
 #products { flex: 2; min-width: 280px; }
+.category-heading {
+  color: #CCFF00;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 28px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #3a3a3c;
+}
+.category-heading:first-child { margin-top: 0; }
 /* Sticky, not just top-of-page -- stays in view while scrolling through a
    long product list, so adding an item shows up immediately without
    scrolling back up to see it (Emil, 13 Dec 2026). align-self: flex-start

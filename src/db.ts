@@ -262,6 +262,18 @@ if (!columnExists('variants', 'channels')) {
   db.exec(`ALTER TABLE variants ADD COLUMN channels TEXT`);
 }
 
+// --- Storefront display grouping: a nullable category on the PRODUCT (not
+// variant -- unlike `channels` above, this is about how the main store page
+// lays itself out, not which curated form a variant appears on). One of
+// "Taurus Tapes" / "Taping Accessories" / "Physio Accessories" / "First Aid"
+// -- see src/categories.json and update-categories.ts, which is what
+// actually sets this. A product with no category here still shows on the
+// store (grouped under "Other", at the very end) rather than disappearing,
+// since an uncategorized product is a thing to notice and fix, not hide.
+if (!columnExists('products', 'category')) {
+  db.exec(`ALTER TABLE products ADD COLUMN category TEXT`);
+}
+
 // --- One-time migration for databases created before Phase A's order detail ---
 // Same idea again: `orders` already exists on the live database without these
 // columns. Every pre-existing order predates discounts/delivery fees/payment

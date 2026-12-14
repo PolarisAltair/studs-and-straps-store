@@ -10,6 +10,7 @@
     "update-stock": "tsx src/update-stock.ts",
     "update-discounts": "tsx src/update-discounts.ts",
     "update-channels": "tsx src/update-channels.ts",
+    "update-categories": "tsx src/update-categories.ts",
     "backup-db": "tsx src/backup-db.ts",
     "typecheck": "tsc --noEmit"
   },

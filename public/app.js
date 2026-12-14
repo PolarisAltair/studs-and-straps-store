@@ -18,7 +18,21 @@ async function loadProducts() {
   const container = document.getElementById('products');
   container.innerHTML = '';
 
+  // Products arrive pre-sorted by category (server.ts's CATEGORY_ORDER --
+  // Taurus Tapes first, First Aid last), so grouping here is just: drop in
+  // a heading whenever the category changes from the previous product. No
+  // client-side sort of its own, so this always matches that order exactly.
+  let currentCategory = null;
+
   for (const product of products) {
+    if (product.category !== currentCategory) {
+      currentCategory = product.category;
+      const heading = document.createElement('h2');
+      heading.className = 'category-heading';
+      heading.textContent = currentCategory;
+      container.appendChild(heading);
+    }
+
     const div = document.createElement('div');
     div.className = 'product';
     const variantOptions = product.variants

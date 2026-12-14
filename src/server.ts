@@ -670,6 +670,18 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 // of the full catalog -- what public/pitch-side.html and
 // public/medics-order.html actually fetch. No channel (the main
 // public/index.html cart) keeps today's full, unfiltered behaviour exactly.
+// Storefront display grouping (src/categories.json / update-categories.ts).
+// Always shown in this order -- Taurus products first, First Aid last, per
+// inventory/stock-system.md's own category ordering on the stock sheet.
+// "Other" catches any active product categories.json doesn't mention (never
+// hidden, since an uncategorized product is worth noticing, not losing) and
+// always sorts last, after First Aid.
+const CATEGORY_ORDER = ['Taurus Tapes', 'Taping Accessories', 'Physio Accessories', 'First Aid', 'Other'];
+function categoryRank(category: string | null): number {
+  const idx = category ? CATEGORY_ORDER.indexOf(category) : -1;
+  return idx === -1 ? CATEGORY_ORDER.length - 1 : idx; // unknown/null categories land on "Other"
+}
+
 app.get('/api/products', (req, res) => {
   const channelInput = req.query.channel;
   if (channelInput !== undefined && !isChannel(channelInput)) {
@@ -678,13 +690,16 @@ app.get('/api/products', (req, res) => {
   const channel = channelInput as Channel | undefined;
 
   const products = db
-    .prepare(`SELECT id, slug, name, description, image_url FROM products WHERE organization_id = ? AND active = 1`)
+    .prepare(
+      `SELECT id, slug, name, description, image_url, category FROM products WHERE organization_id = ? AND active = 1`
+    )
     .all(organizationId) as {
     id: number;
     slug: string;
     name: string;
     description: string | null;
     image_url: string | null;
+    category: string | null;
   }[];
 
   const productVariantStmt = db.prepare(
@@ -713,10 +728,13 @@ app.get('/api/products', (req, res) => {
 
       return {
         ...product,
+        category: product.category || 'Other',
         variants: variants.map(({ channels: _channels, ...v }) => v),
       };
     })
     .filter((p): p is NonNullable<typeof p> => p !== null && (!channel || p.variants.length > 0));
+
+  withVariants.sort((a, b) => categoryRank(a.category) - categoryRank(b.category) || a.name.localeCompare(b.name));
 
   res.json(withVariants);
 });
