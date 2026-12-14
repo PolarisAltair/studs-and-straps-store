@@ -280,9 +280,14 @@ The fix: every PayPal order is created and charged in **USD**, converted from th
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
 
 ```bash
-sudo bash deploy/install.sh   # first time: installs Docker if needed, creates the shared network, starts the app
-sudo bash deploy/update.sh    # after pulling a new version: rebuilds and restarts
+sudo bash deploy/install.sh   # first time only: installs Docker if needed, creates the shared network, starts the app
 ```
+
+### Routine deploys are automatic — don't also run `update.sh` by hand
+
+`.github/workflows/deploy.yml` deploys on every push to `main`: it rsyncs the repo to the server as the `claude-deploy` user and runs `deploy/update.sh` over SSH, with no action needed beyond `git push`. Check the GitHub Actions tab on the repo for its status if you want confirmation it ran.
+
+**Do not also run `sudo bash deploy/update.sh` manually after a push.** Both paths rebuild and recreate the exact same Docker container (`studsandstraps-app`); running them within a few seconds of each other races to create a container with that name and one side fails with `Error response from daemon: Conflict. The container name "/studsandstraps-app" is already in use...` — confirmed as the actual cause of a failed deploy on 14 Dec 2026, after it had already been mistaken once for a bug in `update.sh`'s own stale-container cleanup. `deploy/update.sh` is still there for manually recovering a broken deploy or redeploying without a new commit (e.g. after changing something only on the server, like `.env`) — just not as a second, parallel path for an ordinary push.
 
 ### Database backups (Phase I)
 
