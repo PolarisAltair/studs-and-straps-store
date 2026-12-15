@@ -295,6 +295,8 @@ The fix: every PayPal order is created and charged in **USD**, converted from th
 
 This app runs as its own Docker container on the same EC2 box as Sport101, behind the Caddy instance Sport101 already runs — it does **not** run its own Caddy. See `deploy/CADDY-SNIPPET.txt` for the one-time steps to wire that up.
 
+**Shared-server rules (learned the hard way on 14–15 Dec 2026):** `app.sport101.ae` briefly served this app's own site instead of Sport101's, because both projects' Compose services were named the generic `app` on the shared `edge-net` network, and Compose registers a service's name as a network alias there — whichever container most recently claimed that alias is what a bare `app:<port>` proxy target resolves to. Fixed by giving every container on this shared network an unambiguous name (this app's Compose service is `studsandstraps-app`, matching its `container_name`, not the generic `app`) — never go back to a generic service name here. The other half of the fix lives in Sport101's own Caddyfile/repo, not this one: their Caddy (not ours) is what actually routes `studsandstraps.com`/`www.studsandstraps.com` to `studsandstraps-app:3000`, using a copy of `deploy/CADDY-SNIPPET.txt` pasted into their repo. **Whenever that snippet changes (a new domain, a changed proxy target, anything), tell Sport101/send them the updated block so they can mirror it** — their own automated deploy checks the server's Caddyfile against their repo and will otherwise flag or lose a change made only on the server.
+
 ```bash
 sudo bash deploy/install.sh   # first time only: installs Docker if needed, creates the shared network, starts the app
 ```
