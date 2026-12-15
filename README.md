@@ -238,6 +238,18 @@ Left unset (`SMTP_HOST`/`SMTP_FROM` both required), `emailConfigured()` is false
 
 Tested locally against a throwaway local SMTP catcher (not part of the shipped app) across a plain cash order, a quote-converted order with an invoice number already assigned, an order with an ad-hoc discount, and an order with no email address — all four produced the expected email (or correctly no email at all). **Not tested against a real SMTP provider** — that can only happen once real `SMTP_*` values are set on the server; if the first real send fails, check the server log (`maybeSendOrderConfirmation` logs any error that isn't the benign "not configured" case) before assuming the code itself is wrong.
 
+### Seller/admin copy
+
+A second, plain internal-facing notification goes to the business itself alongside the customer-facing one above — before this, nobody at Polaris Altair was told a paid order had come in at all. It's not a restyled copy of the customer email: it leads with the customer's name and email (the customer copy never states their own email back to them, so that'd be useless here) and drops the "thanks for your order" framing in favour of "New paid order #N".
+
+```
+ADMIN_NOTIFICATION_EMAIL=
+```
+
+Defaults to `INVOICE_ISSUER_EMAIL` (already set for invoicing) when left unset, so no new configuration is required on a server that already has that set — only set `ADMIN_NOTIFICATION_EMAIL` if orders should go to a different inbox than invoices do (a shared `orders@` address, say). Gated on its own `orders.admin_notification_sent_at` column rather than reusing `confirmation_email_sent_at`, because the two are genuinely independent: a walk-in/manual order with no customer email on file still gets the admin notified even though the customer copy never fires, and resending one should never be read as implying the other already went out. Same silent-on-"not configured" / logged-on-real-failure behaviour as the customer email, and the same fire-and-forget call site (`maybeSendOrderConfirmation` now does both, independently gated, in the one place already called from all four "order became paid" paths).
+
+Tested the same way as the customer email above: a cash order with a customer email (both copies sent, admin copy correctly led with the customer's name/email), and a cash order with no customer email on file (customer copy correctly skipped, admin copy still sent with "(none on file)").
+
 ### Legal pages (Terms, Privacy, Returns & Shipping)
 
 Three static pages under `public/legal/` — `terms.html`, `privacy.html`, `returns.html` — linked from the footer of every storefront page (main store, pitch-side, medics order form, and each other). Content is built from facts already established elsewhere in this project (legal entity, free zone, the Taurus "Authorised Agent" line, UAE-only shipping, AED pricing, delivery fees, payment methods, custom/made-to-order non-cancellation) plus reasonable, clearly-flagged defaults for anything not already decided anywhere (the returns window, who pays return shipping, the refund turnaround).

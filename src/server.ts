@@ -23,7 +23,7 @@ import {
   seedDeliveryNoteSequence,
 } from './db.js';
 import { stripe } from './stripe.js';
-import { sendOrderConfirmationEmail } from './email.js';
+import { sendOrderConfirmationEmail, sendAdminOrderNotificationEmail } from './email.js';
 import { paypalConfigured, paypalClientId, createPaypalOrder, capturePaypalOrder, AED_PER_USD_PEG } from './paypal.js';
 import { renderInvoicePdf } from './invoice-pdf.js';
 import { renderCreditNotePdf } from './credit-note-pdf.js';
@@ -250,9 +250,10 @@ async function maybeSendOrderConfirmation(orderId: number): Promise<void> {
         notes: string | null;
         quote_number: string | null;
         confirmation_email_sent_at: string | null;
+        admin_notification_sent_at: string | null;
       }
     | undefined;
-  if (!order || !order.email || order.confirmation_email_sent_at) return;
+  if (!order) return;
 
   const items = db
     .prepare(`SELECT description, quantity, price_cents FROM order_items WHERE order_id = ?`)
@@ -261,10 +262,10 @@ async function maybeSendOrderConfirmation(orderId: number): Promise<void> {
     | { invoice_number: string }
     | undefined;
 
-  const result = await sendOrderConfirmationEmail({
+  const emailData = {
     orderId: order.id,
     customerName: order.customer_name,
-    email: order.email,
+    email: order.email ?? '',
     items: items.map((i) => ({ description: i.description, quantity: i.quantity, priceCents: i.price_cents })),
     subtotalCents: order.subtotal_cents,
     discountCents: order.discount_cents,
@@ -276,16 +277,38 @@ async function maybeSendOrderConfirmation(orderId: number): Promise<void> {
     invoiceNumber: invoice?.invoice_number ?? null,
     quoteNumber: order.quote_number,
     notes: order.notes,
-  }).catch((err) => ({ sent: false, error: (err as Error).message }));
+  };
 
-  if (result.sent) {
-    db.prepare(`UPDATE orders SET confirmation_email_sent_at = datetime('now') WHERE id = ?`).run(orderId);
-  } else if (result.error && result.error !== 'SMTP not configured') {
-    // Only a genuinely unset mail server stays silent -- anything else
-    // (bad credentials, the SMTP host rejecting the message) is worth a
-    // line in the server log, since there's no admin-UI inbox to surface
-    // it otherwise.
-    console.error(`Order confirmation email for order ${orderId} failed: ${result.error}`);
+  // Customer-facing confirmation -- unchanged behaviour, just gated on its
+  // own column rather than bailing the whole function out early, since the
+  // admin copy below has no need of order.email at all.
+  if (order.email && !order.confirmation_email_sent_at) {
+    const result = await sendOrderConfirmationEmail(emailData).catch((err) => ({ sent: false, error: (err as Error).message }));
+    if (result.sent) {
+      db.prepare(`UPDATE orders SET confirmation_email_sent_at = datetime('now') WHERE id = ?`).run(orderId);
+    } else if (result.error && result.error !== 'SMTP not configured') {
+      // Only a genuinely unset mail server stays silent -- anything else
+      // (bad credentials, the SMTP host rejecting the message) is worth a
+      // line in the server log, since there's no admin-UI inbox to surface
+      // it otherwise.
+      console.error(`Order confirmation email for order ${orderId} failed: ${result.error}`);
+    }
+  }
+
+  // Seller/admin copy (Phase H follow-up) -- independent of whether the
+  // customer has an email on file at all, so a manual/walk-in order still
+  // gets noticed by whoever reads info@.
+  if (!order.admin_notification_sent_at) {
+    const adminResult = await sendAdminOrderNotificationEmail(emailData).catch((err) => ({ sent: false, error: (err as Error).message }));
+    if (adminResult.sent) {
+      db.prepare(`UPDATE orders SET admin_notification_sent_at = datetime('now') WHERE id = ?`).run(orderId);
+    } else if (
+      adminResult.error &&
+      adminResult.error !== 'SMTP not configured' &&
+      adminResult.error !== 'Admin notification email not configured'
+    ) {
+      console.error(`Admin order notification for order ${orderId} failed: ${adminResult.error}`);
+    }
   }
 }
 

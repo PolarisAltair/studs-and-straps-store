@@ -361,6 +361,16 @@ if (!columnExists('orders', 'confirmation_email_sent_at')) {
   db.exec(`ALTER TABLE orders ADD COLUMN confirmation_email_sent_at TEXT`);
 }
 
+// --- Seller/admin copy of the order notification, independent of the
+// customer-facing one above: gated on its own column rather than reusing
+// confirmation_email_sent_at, because an order can have no customer email
+// on file (so the customer copy never sends) while the admin still needs
+// to be notified, and because a resend of one shouldn't imply the other
+// already went out.
+if (!columnExists('orders', 'admin_notification_sent_at')) {
+  db.exec(`ALTER TABLE orders ADD COLUMN admin_notification_sent_at TEXT`);
+}
+
 // --- Phase H: PayPal as a real payment rail alongside Stripe.
 // paypal_order_id plays the same role stripe_session_id already does --
 // set when a PayPal order is created (POST /api/checkout/paypal/create-order),
