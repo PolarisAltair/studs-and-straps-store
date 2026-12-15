@@ -1,5 +1,20 @@
 services:
-  app:
+  # Named studsandstraps-app, not the generic "app" -- this app shares the
+  # edge-net Docker network with other projects on the same server (Sport101,
+  # and possibly more later), and Compose registers a service's name as a
+  # network alias on networks it attaches to. Two projects both calling their
+  # service "app" on the same external network means whichever container most
+  # recently registered that alias is what a generic "app:<port>" proxy target
+  # resolves to -- which is exactly what took app.sport101.ae down to this
+  # app's own site on 2026-12-14/15 (Sport101's Caddy snippet pointed at
+  # "app:3000", and ours happened to win the alias race). Our own Caddy block
+  # already targets the explicit container_name (studsandstraps-app:3000), so
+  # this app was never the one affected -- but as long as the service key here
+  # was still the generic "app", this app could just as easily become the
+  # unwitting cause of the same collision for some future third project that
+  # does the same thing Sport101's config used to do. Matches the fix already
+  # applied on Sport101's side (renamed their service to sport101-app).
+  studsandstraps-app:
     build: .
     container_name: studsandstraps-app
     restart: unless-stopped
